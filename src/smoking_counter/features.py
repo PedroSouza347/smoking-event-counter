@@ -71,6 +71,8 @@ class ProximityFeature:
     """True only on the frame where ``near`` switches from False to True."""
     used_face_memory: bool
     """True when the face was missing and the remembered face was used."""
+    face: FaceLandmarks | None = None
+    """Face used for this frame: the detected face or the remembered one."""
 
 
 class ProximityTracker:
@@ -157,4 +159,5 @@ class ProximityTracker:
             near=self._near,
             approach=self._near and not was_near,
             used_face_memory=used_memory,
+            face=face,
         )
