@@ -190,7 +190,7 @@ def cmd_models(args: argparse.Namespace, config: Config) -> int:
 def cmd_run(args: argparse.Namespace, config: Config) -> int:
     # Imported here so `--help` and config errors do not pay the OpenCV import cost.
     from smoking_counter.capture import FrameSource
-    from smoking_counter.motion_gate import MotionGate
+    from smoking_counter.motion_gate import InferenceScheduler, MotionGate
 
     cap = config.capture
     source = args.source or cap.stream_url
@@ -222,6 +222,7 @@ def cmd_run(args: argparse.Namespace, config: Config) -> int:
 
     mg = config.motion_gate
     gate = MotionGate(method=mg.method, threshold=mg.motion_threshold, hold_s=mg.hold_s)
+    scheduler = InferenceScheduler(hold_s=mg.hold_s, always=args.always_infer)
     window = _StatsWindow()
     total = _StatsWindow()
     reconnects_seen = 0
@@ -253,15 +254,19 @@ def cmd_run(args: argparse.Namespace, config: Config) -> int:
                     # The scene may have changed while disconnected: relearn it.
                     reconnects_seen = src.stats.reconnects
                     gate.reset()
+                    scheduler.reset()
                 # Frames are processed in memory only and never written to disk.
                 t0 = time.perf_counter()
                 result = gate.update(frame.image, frame.timestamp)
                 gate_ms = (time.perf_counter() - t0) * 1000
                 landmarks = None
-                if detector is not None and (result.is_open or args.always_infer):
+                by_hand = False
+                if detector is not None and scheduler.should_infer(result.is_open, frame.timestamp):
+                    by_hand = not result.is_open and not scheduler.always
                     landmarks = detector.detect(frame.image, frame.timestamp)
+                    scheduler.observe(landmarks.hand_near_face(), frame.timestamp)
                 for w in (window, total):
-                    w.add(result.is_open, result.motion_ratio, gate_ms, landmarks)
+                    w.add(result.is_open, result.motion_ratio, gate_ms, landmarks, by_hand)
             if time.monotonic() >= next_report:
                 next_report += args.stats_interval
                 _print_stats(src, window)
@@ -289,6 +294,8 @@ class _StatsWindow:
         self.hand_frames = 0
         self.both_frames = 0
         self.infer_ms = 0.0
+        self.by_hand_frames = 0
+        self.near_face_frames = 0
         self.wall_start = time.monotonic()
         self.cpu_start = time.process_time()
 
@@ -298,6 +305,7 @@ class _StatsWindow:
         ratio: float,
         gate_ms: float,
         landmarks: FrameLandmarks | None,
+        by_hand: bool = False,
     ) -> None:
         self.frames += 1
         self.open_frames += int(is_open)
@@ -309,6 +317,8 @@ class _StatsWindow:
             self.hand_frames += int(landmarks.has_hand)
             self.both_frames += int(landmarks.has_face and landmarks.has_hand)
             self.infer_ms += landmarks.inference_ms
+            self.by_hand_frames += int(by_hand)
+            self.near_face_frames += int(landmarks.hand_near_face())
 
     def summary(self) -> str:
         wall = time.monotonic() - self.wall_start
@@ -328,6 +338,8 @@ class _StatsWindow:
                 f"face={100 * self.face_frames / n:.0f}%",
                 f"hand={100 * self.hand_frames / n:.0f}%",
                 f"both={100 * self.both_frames / n:.0f}%",
+                f"hand_near_face={100 * self.near_face_frames / n:.0f}%",
+                f"kept_by_hand={self.by_hand_frames}",
                 f"lm_ms={self.infer_ms / n:.1f}",
             ]
         return " ".join(parts)

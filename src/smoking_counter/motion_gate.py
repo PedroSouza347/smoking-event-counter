@@ -150,3 +150,41 @@ class MotionGate:
             self._previous = small
             _, mask = cv2.threshold(diff, DIFF_PIXEL_THRESHOLD, 255, cv2.THRESH_BINARY)
         return cv2.morphologyEx(mask, cv2.MORPH_OPEN, self._kernel)
+
+
+class InferenceScheduler:
+    """Decide whether landmark inference runs on a frame.
+
+    Inference runs when the motion gate is open, and also for ``hold_s``
+    seconds after a target (a hand near the face) was last seen. The second
+    rule matters because a hand held still at the mouth, the key moment of a
+    lighting action, produces almost no pixel change and would otherwise close
+    the gate exactly when detection is needed. Hands resting on the keyboard
+    are not a target, so idle CPU savings are kept while typing.
+
+    Args:
+        hold_s: Seconds inference keeps running after the target was last seen.
+        always: Run inference on every frame (for measuring the gate's savings).
+    """
+
+    def __init__(self, hold_s: float = 1.0, always: bool = False) -> None:
+        if hold_s < 0:
+            raise ValueError("hold_s must be >= 0")
+        self.hold_s = hold_s
+        self.always = always
+        self._target_ts: float | None = None
+
+    def should_infer(self, gate_open: bool, timestamp: float) -> bool:
+        return self.always or gate_open or self.target_held(timestamp)
+
+    def target_held(self, timestamp: float) -> bool:
+        """True while the last target sighting is within ``hold_s``."""
+        return self._target_ts is not None and 0 <= timestamp - self._target_ts <= self.hold_s
+
+    def observe(self, target_visible: bool, timestamp: float) -> None:
+        """Report the result of an inference run on the frame at ``timestamp``."""
+        if target_visible:
+            self._target_ts = timestamp
+
+    def reset(self) -> None:
+        self._target_ts = None

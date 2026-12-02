@@ -161,3 +161,40 @@ def test_closed_detector_raises() -> None:
         pass
     with pytest.raises(RuntimeError):
         det.detect(np.zeros((48, 64, 3), np.uint8), 0.0)
+
+
+def _frame(hand_offsets: list[tuple[float, float]], with_face: bool = True):
+    """Frame with a 100 px wide face (mouth at 320, 240) and hands whose
+    landmarks are all at mouth + offset."""
+    from smoking_counter.landmarks import FaceLandmarks, FrameLandmarks, HandLandmarks
+
+    face = FaceLandmarks(
+        mouth_center=Point(320, 240),
+        mouth_left=Point(300, 240),
+        mouth_right=Point(340, 240),
+        upper_lip=Point(320, 236),
+        lower_lip=Point(320, 244),
+        face_left=Point(270, 200),
+        face_right=Point(370, 200),
+        bbox=(270, 120, 370, 280),
+    )
+    hands = tuple(
+        HandLandmarks(points=(Point(320 + dx, 240 + dy),) * 21, handedness="Right", score=1.0)
+        for dx, dy in hand_offsets
+    )
+    return FrameLandmarks(
+        hands=hands, face=face if with_face else None, timestamp=0.0, inference_ms=1.0
+    )
+
+
+def test_hand_near_face() -> None:
+    assert _frame([(0, 20)]).hand_near_face()  # hand at the mouth
+    assert _frame([(0, 140)]).hand_near_face()  # 1.4 face widths below
+    assert not _frame([(0, 300)]).hand_near_face()  # on the keyboard, 3 face widths
+    assert _frame([(0, 300), (10, 10)]).hand_near_face()  # one of two hands near
+    assert not _frame([]).hand_near_face()
+
+
+def test_hand_without_face_counts_as_near() -> None:
+    # The hand may cover the face while lighting; stay on the safe side.
+    assert _frame([(0, 300)], with_face=False).hand_near_face()

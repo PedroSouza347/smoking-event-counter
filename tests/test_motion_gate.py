@@ -158,3 +158,41 @@ def test_gate_is_fast(method: str) -> None:
         gate.update(frames[i % 5], (20 + i) / FPS)
     per_frame_ms = (time.perf_counter() - start) * 1000 / n
     assert per_frame_ms < 15, per_frame_ms
+
+
+# ------------------------------------------------------------ InferenceScheduler
+
+
+def test_scheduler_follows_gate_without_target() -> None:
+    from smoking_counter.motion_gate import InferenceScheduler
+
+    s = InferenceScheduler(hold_s=1.0)
+    assert s.should_infer(True, 0.0)
+    assert not s.should_infer(False, 0.1)
+
+
+def test_scheduler_keeps_inferring_while_target_visible() -> None:
+    from smoking_counter.motion_gate import InferenceScheduler
+
+    s = InferenceScheduler(hold_s=1.0)
+    s.observe(True, 5.0)  # hand near the face, then the scene goes still
+    t = 5.0
+    for _ in range(30):  # 2 s of a still hand at the mouth
+        t += 1 / FPS
+        assert s.should_infer(False, t)
+        s.observe(True, t)
+    s.observe(False, t + 0.1)  # hand left the face
+    assert s.should_infer(False, t + 1.0)  # still within hold
+    assert not s.should_infer(False, t + 1.2)
+
+
+def test_scheduler_always_and_reset() -> None:
+    from smoking_counter.motion_gate import InferenceScheduler
+
+    assert InferenceScheduler(always=True).should_infer(False, 0.0)
+    s = InferenceScheduler(hold_s=1.0)
+    s.observe(True, 0.0)
+    s.reset()
+    assert not s.should_infer(False, 0.5)
+    with pytest.raises(ValueError):
+        InferenceScheduler(hold_s=-1)

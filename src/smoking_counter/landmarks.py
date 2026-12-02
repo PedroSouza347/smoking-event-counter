@@ -40,6 +40,9 @@ FACE_LEFT = 234  # face edge at cheek level, image left
 FACE_RIGHT = 454  # face edge at cheek level, image right
 MIN_FACE_LANDMARKS = 455
 
+NEAR_FACE_WIDTHS = 1.5
+"""A hand within this many face widths of the mouth counts as near the face."""
+
 
 @dataclass(frozen=True)
 class Point:
@@ -123,6 +126,26 @@ class FrameLandmarks:
     @property
     def has_hand(self) -> bool:
         return len(self.hands) > 0
+
+    def hand_near_face(self, max_face_widths: float = NEAR_FACE_WIDTHS) -> bool:
+        """True when a hand point is within ``max_face_widths`` of the mouth.
+
+        A coarse check used to keep inference running while a hand is at the
+        face; the precise, normalized feature is computed in ``features``.
+        If a hand is visible but the face is not (for example, the hand covers
+        it), the result is True, to stay on the safe side.
+        """
+        if not self.hands:
+            return False
+        if self.face is None:
+            return True
+        limit = max_face_widths * self.face.width
+        mouth = self.face.mouth_center
+        return any(
+            p.distance(mouth) <= limit
+            for hand in self.hands
+            for p in (*hand.fingertips, hand.palm_center)
+        )
 
 
 # --------------------------------------------------------------------- conversion
