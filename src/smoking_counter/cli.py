@@ -133,13 +133,20 @@ def main(argv: Sequence[str] | None = None) -> int:
 def cmd_run(args: argparse.Namespace, config: Config) -> int:
     # Imported here so `--help` and config errors do not pay the OpenCV import cost.
     from smoking_counter.capture import FrameSource
+    from smoking_counter.motion_gate import MotionGate
 
     cap = config.capture
     source = args.source or cap.stream_url
     if config.privacy.record_frames:
         logger.warning("privacy.record_frames is set, but recording is not implemented yet (#11)")
-    logger.info("Detection is not implemented yet: reporting capture statistics only")
+    logger.info("Detection is not implemented yet: reporting capture and motion gate statistics")
     logger.info("Source: %s (target %.1f FPS, %dx%d)", source, cap.target_fps, *cap.resolution)
+
+    mg = config.motion_gate
+    gate = MotionGate(method=mg.method, threshold=mg.motion_threshold, hold_s=mg.hold_s)
+    window = _GateWindow()
+    total = _GateWindow()
+    reconnects_seen = 0
 
     src = FrameSource(
         source,
@@ -161,24 +168,61 @@ def cmd_run(args: argparse.Namespace, config: Config) -> int:
             frame = src.read(timeout=1.0)
             if frame is None and src.finished:
                 break
-            # Frames are processed in memory only; the detection pipeline will go here.
+            if frame is not None:
+                if src.stats.reconnects != reconnects_seen:
+                    # The scene may have changed while disconnected: relearn it.
+                    reconnects_seen = src.stats.reconnects
+                    gate.reset()
+                # Frames are processed in memory only and never written to disk.
+                t0 = time.perf_counter()
+                result = gate.update(frame.image, frame.timestamp)
+                elapsed_ms = (time.perf_counter() - t0) * 1000
+                window.add(result.is_open, result.motion_ratio, elapsed_ms)
+                total.add(result.is_open, result.motion_ratio, elapsed_ms)
+                # Landmark inference (#6) will run here only when result.is_open.
             if time.monotonic() >= next_report:
                 next_report += args.stats_interval
-                _print_stats(src)
+                _print_stats(src, window)
+                window = _GateWindow()
     except KeyboardInterrupt:
         logger.info("Stopped by user")
     finally:
         src.stop()
-    _print_stats(src, final=True)
+    _print_stats(src, total, final=True)
     return EXIT_OK
 
 
-def _print_stats(src: FrameSource, final: bool = False) -> None:
+class _GateWindow:
+    """Motion gate counters over a reporting interval."""
+
+    def __init__(self) -> None:
+        self.frames = 0
+        self.open_frames = 0
+        self.max_ratio = 0.0
+        self.total_ms = 0.0
+
+    def add(self, is_open: bool, ratio: float, elapsed_ms: float) -> None:
+        self.frames += 1
+        self.open_frames += int(is_open)
+        self.max_ratio = max(self.max_ratio, ratio)
+        self.total_ms += elapsed_ms
+
+    def summary(self) -> str:
+        if self.frames == 0:
+            return "gate_open=- motion_max=- gate_ms=-"
+        return (
+            f"gate_open={100 * self.open_frames / self.frames:.0f}% "
+            f"motion_max={self.max_ratio:.3f} gate_ms={self.total_ms / self.frames:.2f}"
+        )
+
+
+def _print_stats(src: FrameSource, gate: _GateWindow, final: bool = False) -> None:
     s = src.stats
     prefix = "done:" if final else "stats:"
     print(
         f"{prefix} fps={s.measured_fps:.1f} emitted={s.frames_emitted} read={s.frames_read} "
-        f"dropped={s.frames_dropped} reconnects={s.reconnects} connected={s.connected}",
+        f"dropped={s.frames_dropped} reconnects={s.reconnects} connected={s.connected} "
+        f"{gate.summary()}",
         flush=True,
     )
 
