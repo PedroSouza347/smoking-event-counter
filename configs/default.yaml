@@ -106,3 +106,9 @@ debug:
 storage:
   # SQLite database path. data/ is git-ignored.
   database_path: "data/events.sqlite3"
+  # Opt-in frame recordings (privacy.record_frames) go here. Git-ignored.
+  recordings_dir: "recordings"
+  # Seconds between session heartbeats. If the process is killed, the
+  # session is closed at its last heartbeat, so at most this much
+  # observation time is lost.
+  heartbeat_s: 30.0

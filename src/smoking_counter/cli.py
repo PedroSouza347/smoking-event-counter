@@ -23,6 +23,7 @@ Exit codes: 0 success, 1 runtime error, 2 invalid usage or configuration,
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import statistics
 import sys
@@ -33,12 +34,15 @@ from typing import TYPE_CHECKING
 
 from smoking_counter import __version__
 from smoking_counter.config import Config, ConfigError, find_local_override, load_config
+from smoking_counter.storage import config_hash
 
 if TYPE_CHECKING:
     from smoking_counter.capture import FrameSource
+    from smoking_counter.event_fsm import LightingEvent
     from smoking_counter.features import ProximityFeature
     from smoking_counter.flame import FlameResult
     from smoking_counter.landmarks import FrameLandmarks
+    from smoking_counter.storage import EventStore, FrameRecorder
 
 logger = logging.getLogger("smoking_counter")
 
@@ -90,9 +94,11 @@ def build_parser() -> argparse.ArgumentParser:
     run = sub.add_parser(
         "run",
         parents=[common],
-        help="read the phone stream and detect hands and face (event counting not yet)",
-        description="Read the phone stream, skip static frames with the motion gate and run "
-        "hand/face landmark detection on the rest. Prints statistics. No frames are saved.",
+        help="read the phone stream, count lighting events and save them",
+        description="Read the phone stream, skip static frames with the motion gate, detect "
+        "hands, face and lighter flame, and count lighting events. Events and the session "
+        "are saved to storage.database_path. No frames are saved unless frame recording is "
+        "explicitly enabled (see docs/PRIVACY.md).",
     )
     run.add_argument("--source", help="stream URL or video file; overrides capture.stream_url")
     run.add_argument(
@@ -103,6 +109,11 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         default=5.0,
         help="seconds between statistics lines (default: 5)",
+    )
+    run.add_argument(
+        "--no-store",
+        action="store_true",
+        help="do not save sessions or events to the database (for testing)",
     )
     infer = run.add_mutually_exclusive_group()
     infer.add_argument(
@@ -130,6 +141,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="download: fetch missing or invalid models; status: check them",
     )
     models.set_defaults(handler=cmd_models)
+
+    events = sub.add_parser(
+        "events",
+        parents=[common],
+        help="list saved sessions and lighting events",
+        description="Show observed time, the number of events and the most recent events "
+        "from the database in storage.database_path.",
+    )
+    events.add_argument(
+        "--limit", type=int, default=20, help="most recent events to list (default: 20)"
+    )
+    events.set_defaults(handler=cmd_events)
 
     analyze = sub.add_parser(
         "analyze", parents=[common], help="daily/hourly counts and charts (not implemented yet)"
@@ -162,6 +185,36 @@ def main(argv: Sequence[str] | None = None) -> int:
         "Loaded config %s%s", config_path, f" + {local_path}" if local_path is not None else ""
     )
     return args.handler(args, config)
+
+
+# ------------------------------------------------------------------------- events
+
+
+def cmd_events(args: argparse.Namespace, config: Config) -> int:
+    from smoking_counter.storage import EventStore
+
+    path = Path(config.storage.database_path)
+    if not path.exists():
+        print(f"No database yet at {path}. Run `smoking-counter run` first.")
+        return EXIT_OK
+    with EventStore(path) as store:
+        sessions = store.sessions()
+        events = store.events()
+    hours = sum(s.duration_s for s in sessions) / 3600
+    print(f"database: {path}")
+    print(f"sessions: {len(sessions)}, observed: {hours:.2f} h, events: {len(events)}")
+    if sessions:
+        last = sessions[-1]
+        print(
+            f"last session: #{last.id} {last.started_local[:19]} "
+            f"{last.duration_s / 60:.1f} min ({last.end_reason or 'running'})"
+        )
+    for e in events[-args.limit :] if args.limit > 0 else []:
+        print(
+            f"  #{e.id} {e.ts_local[:19]} confidence={e.confidence:.2f} "
+            f"session={e.session_id} {json.dumps(e.features, sort_keys=True)}"
+        )
+    return EXIT_OK
 
 
 # ------------------------------------------------------------------------- models
@@ -203,8 +256,6 @@ def cmd_run(args: argparse.Namespace, config: Config) -> int:
 
     cap = config.capture
     source = args.source or cap.stream_url
-    if config.privacy.record_frames:
-        logger.warning("privacy.record_frames is set, but recording is not implemented yet (#11)")
 
     detector = None
     if not args.no_landmarks:
@@ -224,7 +275,6 @@ def cmd_run(args: argparse.Namespace, config: Config) -> int:
             min_hand_confidence=lm.min_hand_confidence,
             min_face_confidence=lm.min_face_confidence,
         )
-    logger.info("Events are printed only: storage is not implemented yet (#11)")
     logger.info("Source: %s (target %.1f FPS, %dx%d)", source, cap.target_fps, *cap.resolution)
     if args.always_infer:
         logger.info("--always-infer: landmark detection runs on every frame")
@@ -277,8 +327,12 @@ def cmd_run(args: argparse.Namespace, config: Config) -> int:
             detector.close()
         return EXIT_ERROR
 
+    store, session_id, recorder = _open_storage(args, config, source)
+    cfg_hash = config_hash(config)
     start = time.monotonic()
     next_report = start + args.stats_interval
+    next_heartbeat = start + config.storage.heartbeat_s
+    end_reason = "finished"
     try:
         while args.seconds is None or time.monotonic() - start < args.seconds:
             frame = src.read(timeout=1.0)
@@ -292,7 +346,10 @@ def cmd_run(args: argparse.Namespace, config: Config) -> int:
                     scheduler.reset()
                     proximity.reset()
                     last_flame_ts = None
-                # Frames are processed in memory only and never written to disk.
+                # Frames are processed in memory and never written to disk,
+                # unless frame recording was explicitly enabled (see _open_storage).
+                if recorder is not None:
+                    recorder.write(frame.image)
                 t0 = time.perf_counter()
                 result = gate.update(frame.image, frame.timestamp)
                 gate_ms = (time.perf_counter() - t0) * 1000
@@ -343,6 +400,14 @@ def cmd_run(args: argparse.Namespace, config: Config) -> int:
                     )
                 if event is not None:
                     # The FSM is not reset on reconnect, so the cooldown survives it.
+                    if store is not None:
+                        store.insert_event(
+                            frame.wall_time,
+                            event.confidence,
+                            _event_features(event, flame),
+                            cfg_hash,
+                            session_id,
+                        )
                     clock = time.strftime("%H:%M:%S", time.localtime(frame.wall_time))
                     print(
                         f"EVENT #{fsm.events_emitted}: lighting at {clock} "
@@ -356,18 +421,81 @@ def cmd_run(args: argparse.Namespace, config: Config) -> int:
                     w.add(result.is_open, result.motion_ratio, gate_ms, landmarks, by_hand)
                     w.add_feature(feature)
                     w.add_flame(flame)
+            if store is not None and session_id is not None and time.monotonic() >= next_heartbeat:
+                next_heartbeat += config.storage.heartbeat_s
+                store.heartbeat(session_id, time.time(), src.stats.frames_emitted)
             if time.monotonic() >= next_report:
                 next_report += args.stats_interval
                 _print_stats(src, window)
                 window = _StatsWindow()
     except KeyboardInterrupt:
         logger.info("Stopped by user")
+        end_reason = "stopped"
+    except BaseException:
+        end_reason = "error"
+        raise
     finally:
         src.stop()
         if detector is not None:
             detector.close()
+        if recorder is not None:
+            recorder.close()
+            logger.info("Recorded %d frames to %s", recorder.frames, recorder.path)
+        if store is not None:
+            if session_id is not None:
+                store.end_session(session_id, time.time(), src.stats.frames_emitted, end_reason)
+            store.close()
     _print_stats(src, total, final=True)
     return EXIT_OK
+
+
+def _open_storage(
+    args: argparse.Namespace, config: Config, source: str
+) -> tuple[EventStore | None, int | None, FrameRecorder | None]:
+    """Open the event database and, only if explicitly enabled, the frame recorder."""
+    from smoking_counter.storage import EventStore, FrameRecorder
+
+    store = session_id = recorder = None
+    if args.no_store:
+        logger.info("--no-store: events are printed only, nothing is saved")
+    else:
+        store = EventStore(config.storage.database_path).open()
+        # Store only the stream scheme and host, never credentials in the URL.
+        session_id = store.start_session(_describe_source(source), config_hash(config), time.time())
+        logger.info("Saving events to %s (session %d)", store.path, session_id)
+    p = config.privacy
+    if not p.privacy_mode and p.record_frames:
+        recorder = FrameRecorder(
+            config.storage.recordings_dir,
+            privacy_mode=p.privacy_mode,
+            record_frames=p.record_frames,
+            fps=config.capture.target_fps,
+            session_id=session_id,
+        )
+        logger.warning("Frame recording is ON: raw video is written to %s", recorder.path)
+    return store, session_id, recorder
+
+
+def _describe_source(source: str) -> str:
+    """Source without user info or query string (no passwords in the database)."""
+    from urllib.parse import urlsplit
+
+    parts = urlsplit(source)
+    if parts.scheme and parts.netloc:
+        host = parts.hostname or ""
+        port = f":{parts.port}" if parts.port else ""
+        return f"{parts.scheme}://{host}{port}{parts.path}"
+    return Path(source).name
+
+
+def _event_features(event: LightingEvent, flame: FlameResult | None) -> dict[str, float | int]:
+    return {
+        "duration_s": round(event.timestamp - event.started_at, 3),
+        "flame_frames": event.flame_frames,
+        "max_flame_confidence": round(event.max_flame_confidence, 3),
+        "min_hand_distance": round(event.min_hand_distance, 3),
+        "flame_area": flame.area if flame is not None else 0,
+    }
 
 
 class _StatsWindow:

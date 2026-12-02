@@ -80,9 +80,10 @@ capture:
 Then:
 
 ```bash
-smoking-counter run                    # reads the stream, detects hands and face, prints statistics; Ctrl+C to stop
+smoking-counter run                    # reads the stream, counts lighting events and saves them; Ctrl+C to stop
 smoking-counter run --seconds 60       # stop after 60 s
 smoking-counter run --source clip.mp4  # use a local video file instead
+smoking-counter events                 # observed hours and saved lighting events
 smoking-counter --help
 ```
 

@@ -107,6 +107,8 @@ class DebugConfig:
 @dataclass(frozen=True)
 class StorageConfig:
     database_path: str = "data/events.sqlite3"
+    recordings_dir: str = "recordings"
+    heartbeat_s: float = 30.0
 
 
 @dataclass(frozen=True)
@@ -373,6 +375,15 @@ def _validate(cfg: Config) -> None:
         "storage.database_path",
         "must not be empty",
         cfg.storage.database_path,
+    )
+    check(
+        bool(cfg.storage.recordings_dir.strip()),
+        "storage.recordings_dir",
+        "must not be empty",
+        cfg.storage.recordings_dir,
+    )
+    check(
+        cfg.storage.heartbeat_s > 0, "storage.heartbeat_s", "must be > 0", cfg.storage.heartbeat_s
     )
 
     if errors:
