@@ -1,0 +1,23 @@
+# Search grid for scripts/calibrate.py (docs/METHODOLOGY.md section 8).
+#
+# Each key lists the values to try; every combination is evaluated on the
+# calibration split. Any key of the `flame` and `events` sections can be
+# searched. The current defaults are included in every list.
+#
+# Cost: the flame detector runs once per flame combination on every frame
+# with landmarks (about 1 ms each), so keep the number of flame combinations
+# small. Event combinations are cheap: they only replay stored signals.
+
+flame:
+  hsv_ranges:
+    - [{lower: [0, 120, 200], upper: [35, 255, 255]}]   # default
+    - [{lower: [0, 90, 180], upper: [35, 255, 255]}]    # looser: dimmer, paler flames
+    - [{lower: [0, 150, 220], upper: [30, 255, 255]}]   # stricter
+  min_blob_area: [4, 10]
+  max_blob_area: [800, 1500, 3000]
+
+events:
+  max_hand_distance: [0.8, 1.0, 1.3]
+  event_window_s: [2.0, 3.0, 4.0]
+  min_flame_frames: [2, 3, 4]
+  cooldown_s: [30.0, 60.0, 120.0]

@@ -10,11 +10,9 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-import cv2
-import numpy as np
 import pytest
 
-from conftest import Scene, build_face, build_hand_box
+from conftest import FPS, FakeDetector, write_video
 from smoking_counter import cli
 from smoking_counter.cli import EXIT_OK, EXIT_USAGE, main
 from smoking_counter.config import load_config
@@ -30,7 +28,6 @@ from smoking_counter.evaluation import (
     match_session,
     run_recording,
 )
-from smoking_counter.landmarks import FrameLandmarks, Point
 
 
 def _lighting(session: str, start: float, end: float) -> Label:
@@ -196,43 +193,6 @@ def test_report_json_and_markdown(two_sessions, tmp_path: Path) -> None:
 # ------------------------------------------------------------ offline running
 
 
-FPS = 15.0
-
-
-def _video(path: Path, seconds: float, flames: list[tuple[float, float]]) -> Path:
-    """Synthetic recording: a face, and a lighter flame during each ``(start, end)``."""
-    writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"MJPG"), FPS, (640, 480))
-    scene = Scene()
-    for i in range(round(seconds * FPS)):
-        t = i / FPS
-        img = scene.blank()
-        if any(start <= t < end for start, end in flames):
-            scene.draw_flame(img, (345, 285))
-        writer.write(img)
-    writer.release()
-    return path
-
-
-class FakeDetector:
-    """A face with a hand at the mouth in every frame."""
-
-    instances: list[FakeDetector] = []
-
-    def __init__(self) -> None:
-        self.closed = False
-        self.timestamps: list[float] = []
-        FakeDetector.instances.append(self)
-
-    def detect(self, image: np.ndarray, timestamp: float) -> FrameLandmarks:
-        self.timestamps.append(timestamp)
-        face = build_face(Point(320.0, 260.0), 90.0)
-        hand = build_hand_box(300, 250, 30)
-        return FrameLandmarks(hands=(hand,), face=face, timestamp=timestamp, inference_ms=1.0)
-
-    def close(self) -> None:
-        self.closed = True
-
-
 @pytest.fixture
 def fast_config(tmp_path: Path):
     path = tmp_path / "eval.yaml"
@@ -241,7 +201,7 @@ def fast_config(tmp_path: Path):
 
 
 def test_run_recording_finds_events_at_video_times(tmp_path: Path, fast_config: Path) -> None:
-    video = _video(tmp_path / "session_1_x.avi", 20.0, [(5.0, 7.0), (14.0, 16.0)])
+    video = write_video(tmp_path / "session_1_x.avi", 20.0, [(5.0, 7.0), (14.0, 16.0)])
     FakeDetector.instances.clear()
     result = run_recording(video, load_config(fast_config), FakeDetector)
     assert result.session_id == "session_1_x"
@@ -280,9 +240,9 @@ def dataset(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     rec = tmp_path / "recordings"
     rec.mkdir()
     # calib: lit at 5 s (TP), lit at 14 s but labeled as other_flame (FP), missed label (FN).
-    _video(rec / "calib.avi", 20.0, [(5.0, 7.0), (14.0, 16.0)])
+    write_video(rec / "calib.avi", 20.0, [(5.0, 7.0), (14.0, 16.0)])
     # test: one lighting, detected.
-    _video(rec / "test.avi", 10.0, [(3.0, 5.0)])
+    write_video(rec / "test.avi", 10.0, [(3.0, 5.0)])
     (rec / "labels.csv").write_text(
         "session_id,event_start,event_end,type,notes\n"
         "calib,0:00:04,0:00:07,lighting,\n"
@@ -375,7 +335,7 @@ def test_evaluate_input_errors(
     if change == "missing_video":
         (rec / "test.avi").unlink()
     elif change == "unsplit_video":
-        _video(rec / "extra.avi", 1.0, [])
+        write_video(rec / "extra.avi", 1.0, [])
     elif change == "bad_label":
         (rec / "labels.csv").write_text(
             "session_id,event_start,event_end,type,notes\ncalib,0:00:09,0:00:04,lighting,\n",
@@ -399,7 +359,7 @@ def test_evaluate_needs_models(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, 
     monkeypatch.chdir(tmp_path)
     rec = tmp_path / "recordings"
     rec.mkdir()
-    _video(rec / "s.avi", 1.0, [])
+    write_video(rec / "s.avi", 1.0, [])
     (rec / "labels.csv").write_text("session_id,event_start,event_end,type,notes\n", "utf-8")
     cfg = tmp_path / "c.yaml"
     cfg.write_text(f"landmarks:\n  model_dir: {(tmp_path / 'nomodels').as_posix()}\n", "utf-8")

@@ -15,7 +15,7 @@ import numpy as np
 import pytest
 
 from smoking_counter.event_fsm import FrameSignals, LightingEvent, LightingEventFSM
-from smoking_counter.landmarks import FaceLandmarks, HandLandmarks, Point
+from smoking_counter.landmarks import FaceLandmarks, FrameLandmarks, HandLandmarks, Point
 
 # ------------------------------------------------------------------ landmarks
 
@@ -88,6 +88,44 @@ class Scene:
 @pytest.fixture
 def scene() -> Scene:
     return Scene()
+
+
+def write_video(path, seconds: float, flames: list[tuple[float, float]], fps: float = 15.0):
+    """Synthetic recording (MJPG): a face, and a lighter flame during each ``(start, end)``."""
+    writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"MJPG"), fps, FRAME_SIZE)
+    scene = Scene()
+    for i in range(round(seconds * fps)):
+        t = i / fps
+        img = scene.blank()
+        if any(start <= t < end for start, end in flames):
+            scene.draw_flame(img, (345, 285))
+        writer.write(img)
+    writer.release()
+    return path
+
+
+class FakeDetector:
+    """Landmark detector stand-in: a face with a hand at the mouth in every frame.
+
+    Matches the face drawn by :class:`Scene` and the flame position used by
+    :func:`write_video`. Every instance is recorded in ``instances``.
+    """
+
+    instances: list[FakeDetector] = []
+
+    def __init__(self) -> None:
+        self.closed = False
+        self.timestamps: list[float] = []
+        FakeDetector.instances.append(self)
+
+    def detect(self, image: np.ndarray, timestamp: float) -> FrameLandmarks:
+        self.timestamps.append(timestamp)
+        face = build_face(Scene.mouth, 90.0)
+        hand = build_hand_box(300, 250, 30)
+        return FrameLandmarks(hands=(hand,), face=face, timestamp=timestamp, inference_ms=1.0)
+
+    def close(self) -> None:
+        self.closed = True
 
 
 # -------------------------------------------------------------------- signals

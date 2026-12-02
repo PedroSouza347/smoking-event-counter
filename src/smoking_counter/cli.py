@@ -640,27 +640,15 @@ def cmd_run(args: argparse.Namespace, config: Config) -> int:
 
 
 def _make_detector(config: Config) -> Detector:
-    """MediaPipe hand and face detector. Raises ModelError if a model file is missing."""
-    from smoking_counter.landmarks import LandmarkDetector
-    from smoking_counter.models import require_models
+    from smoking_counter.pipeline import make_landmark_detector
 
-    paths = require_models(config.landmarks.model_dir)
-    lm = config.landmarks
-    return LandmarkDetector(
-        paths["hand"],
-        paths["face"],
-        max_hands=lm.max_hands,
-        min_hand_confidence=lm.min_hand_confidence,
-        min_face_confidence=lm.min_face_confidence,
-    )
+    return make_landmark_detector(config)
 
 
 def _detector_factory(config: Config) -> Callable[[], Detector]:
-    """Check the model files now; return a function that creates a new detector."""
-    from smoking_counter.models import require_models
+    from smoking_counter.pipeline import landmark_detector_factory
 
-    require_models(config.landmarks.model_dir)
-    return lambda: _make_detector(config)
+    return landmark_detector_factory(config)
 
 
 def _open_storage(

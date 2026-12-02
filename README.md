@@ -126,6 +126,8 @@ The full pipeline runs offline on every recording, as fast as the computer allow
 
 The test split can be evaluated only once. A second run needs `--allow-retest`, and its report states that the result is no longer unbiased.
 
+To choose thresholds on the calibration split, run `python scripts/calibrate.py`. It writes `reports/calibration/selected.yaml`, which is then used for the single test run: `smoking-counter evaluate --split test --local reports/calibration/selected.yaml`. See [docs/METHODOLOGY.md](docs/METHODOLOGY.md) section 8.
+
 ## Privacy
 
 Privacy by design is a core requirement:
