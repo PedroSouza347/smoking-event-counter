@@ -29,6 +29,9 @@ motion_gate:
   method: "mog2"
   # Fraction of changed pixels (0..1) required to run inference.
   motion_threshold: 0.01
+  # Seconds the gate stays open after the last motion, so short pauses in a
+  # gesture do not interrupt inference.
+  hold_s: 1.0
 
 features:
   # Hand-to-mouth distance threshold, normalized by face width.

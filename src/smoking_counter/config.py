@@ -46,6 +46,7 @@ class CaptureConfig:
 class MotionGateConfig:
     method: str = "mog2"
     motion_threshold: float = 0.01
+    hold_s: float = 1.0
 
 
 @dataclass(frozen=True)
@@ -263,6 +264,7 @@ def _validate(cfg: Config) -> None:
         "must be between 0 and 1",
         m.motion_threshold,
     )
+    check(m.hold_s >= 0, "motion_gate.hold_s", "must be >= 0", m.hold_s)
 
     check(
         cfg.features.hand_to_mouth_threshold > 0,

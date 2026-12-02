@@ -80,6 +80,7 @@ def test_config_option_after_subcommand_and_local_override(
     # 30 frames at 30 FPS subsampled to 10 FPS -> 10 frames.
     assert "done:" in out
     assert "emitted=10 " in out
+    assert "gate_open=" in out  # motion gate statistics are reported
 
 
 def test_run_source_option_overrides_stream_url(
