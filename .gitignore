@@ -1,0 +1,47 @@
+# Byte-compiled / cache
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Packaging
+build/
+dist/
+*.egg-info/
+.eggs/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Local configuration overrides
+configs/local*.yaml
+.env
+
+# ---------------------------------------------------------------------------
+# PRIVACY: personal data and recordings must never be committed.
+# ---------------------------------------------------------------------------
+data/*
+!data/.gitkeep
+recordings/*
+!recordings/.gitkeep
+*.sqlite
+*.sqlite3
+*.db
+*.mp4
+*.avi
+*.mkv
+*.mov
+*.jpg
+*.jpeg
+*.png
+!docs/**/*.png

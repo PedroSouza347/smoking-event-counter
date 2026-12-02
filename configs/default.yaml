@@ -1,0 +1,56 @@
+# Default configuration for smoking-event-counter.
+# All values are placeholders. They will be validated and calibrated in later
+# milestones (see issues #3 and #15).
+
+capture:
+  # Stream URL exposed by the phone app.
+  # DroidCam example:   http://192.168.0.10:4747/video
+  # IP Webcam example:  http://192.168.0.10:8080/video
+  # RTSP example:       rtsp://192.168.0.10:8554/live
+  stream_url: "http://192.168.0.10:4747/video"
+  # Target processing rate in frames per second.
+  target_fps: 15
+  # Processing resolution [width, height]. Frames are resized to this size.
+  resolution: [640, 480]
+  # Seconds to wait between reconnection attempts.
+  reconnect_interval_s: 2.0
+
+motion_gate:
+  # Method: "mog2" or "frame_diff".
+  method: "mog2"
+  # Fraction of changed pixels (0..1) required to run inference.
+  motion_threshold: 0.01
+
+features:
+  # Hand-to-mouth distance threshold, normalized by face width.
+  hand_to_mouth_threshold: 0.6
+
+flame:
+  # HSV ranges for flame-colored pixels (OpenCV scale: H 0-179, S/V 0-255).
+  hsv_ranges:
+    - lower: [0, 120, 200]
+      upper: [35, 255, 255]
+  # Minimum and maximum blob area in pixels at processing resolution.
+  min_blob_area: 4
+  max_blob_area: 400
+
+events:
+  # Time window in seconds in which proximity and flame must co-occur.
+  event_window_s: 3.0
+  # Minimum time in seconds before another event can be counted.
+  cooldown_s: 60.0
+
+privacy:
+  # When true, no frames or images are ever written to disk.
+  privacy_mode: true
+  # Opt-in raw frame recording for building an evaluation dataset.
+  # Requires privacy_mode: false. Output goes to recordings/ (git-ignored).
+  record_frames: false
+
+debug:
+  # Show an OpenCV window with landmarks and detections. Off by default.
+  overlay: false
+
+storage:
+  # SQLite database path. data/ is git-ignored.
+  database_path: "data/events.sqlite3"
