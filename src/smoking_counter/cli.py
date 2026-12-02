@@ -2,8 +2,10 @@
 
 Subcommands:
 
-* ``run``: read the phone stream with the configured settings. Detection is
-  not implemented yet, so it currently reports capture statistics only.
+* ``run``: read the phone stream, apply the motion gate and run hand/face
+  landmark detection on frames with motion. Event detection is not
+  implemented yet, so it reports statistics only.
+* ``models``: download or check the MediaPipe model files.
 * ``analyze``: reports and charts from stored events (issue #12, not yet).
 * ``evaluate``: offline evaluation against labeled recordings (issue #14, not yet).
 
@@ -33,6 +35,7 @@ from smoking_counter.config import Config, ConfigError, find_local_override, loa
 
 if TYPE_CHECKING:
     from smoking_counter.capture import FrameSource
+    from smoking_counter.landmarks import FrameLandmarks
 
 logger = logging.getLogger("smoking_counter")
 
@@ -81,9 +84,9 @@ def build_parser() -> argparse.ArgumentParser:
     run = sub.add_parser(
         "run",
         parents=[common],
-        help="read the phone stream (detection not implemented yet)",
-        description="Read the phone stream with the configured settings and report "
-        "capture statistics. No frames are saved.",
+        help="read the phone stream and detect hands and face (event counting not yet)",
+        description="Read the phone stream, skip static frames with the motion gate and run "
+        "hand/face landmark detection on the rest. Prints statistics. No frames are saved.",
     )
     run.add_argument("--source", help="stream URL or video file; overrides capture.stream_url")
     run.add_argument(
@@ -95,7 +98,32 @@ def build_parser() -> argparse.ArgumentParser:
         default=5.0,
         help="seconds between statistics lines (default: 5)",
     )
+    infer = run.add_mutually_exclusive_group()
+    infer.add_argument(
+        "--no-landmarks",
+        action="store_true",
+        help="skip landmark detection (capture and motion gate only; no models needed)",
+    )
+    infer.add_argument(
+        "--always-infer",
+        action="store_true",
+        help="run landmark detection on every frame, ignoring the motion gate "
+        "(for measuring how much CPU the gate saves)",
+    )
     run.set_defaults(handler=cmd_run)
+
+    models = sub.add_parser(
+        "models",
+        parents=[common],
+        help="download or check the MediaPipe model files",
+        description="Manage the MediaPipe model files in landmarks.model_dir.",
+    )
+    models.add_argument(
+        "action",
+        choices=("download", "status"),
+        help="download: fetch missing or invalid models; status: check them",
+    )
+    models.set_defaults(handler=cmd_models)
 
     analyze = sub.add_parser(
         "analyze", parents=[common], help="daily/hourly counts and charts (not implemented yet)"
@@ -130,6 +158,35 @@ def main(argv: Sequence[str] | None = None) -> int:
     return args.handler(args, config)
 
 
+# ------------------------------------------------------------------------- models
+
+
+def cmd_models(args: argparse.Namespace, config: Config) -> int:
+    from smoking_counter.models import MODELS, ModelError, download_missing, is_valid
+
+    model_dir = Path(config.landmarks.model_dir)
+    if args.action == "download":
+        try:
+            installed = download_missing(model_dir)
+        except ModelError as exc:
+            print(f"smoking-counter: {exc}", file=sys.stderr)
+            return EXIT_ERROR
+        if not installed:
+            print(f"All models already present and verified in {model_dir}.")
+    ok = True
+    for spec in MODELS.values():
+        valid = is_valid(spec, model_dir)
+        ok = ok and valid
+        state = "ok" if valid else "MISSING or INVALID"
+        print(f"{spec.filename:<24} {state:<18} {spec.size / 1e6:.1f} MB  {spec.description}")
+    if not ok:
+        print("Run `smoking-counter models download` to fetch missing models.")
+    return EXIT_OK if ok else EXIT_ERROR
+
+
+# ---------------------------------------------------------------------------- run
+
+
 def cmd_run(args: argparse.Namespace, config: Config) -> int:
     # Imported here so `--help` and config errors do not pay the OpenCV import cost.
     from smoking_counter.capture import FrameSource
@@ -139,13 +196,34 @@ def cmd_run(args: argparse.Namespace, config: Config) -> int:
     source = args.source or cap.stream_url
     if config.privacy.record_frames:
         logger.warning("privacy.record_frames is set, but recording is not implemented yet (#11)")
-    logger.info("Detection is not implemented yet: reporting capture and motion gate statistics")
+
+    detector = None
+    if not args.no_landmarks:
+        from smoking_counter.landmarks import LandmarkDetector
+        from smoking_counter.models import ModelError, require_models
+
+        try:
+            paths = require_models(config.landmarks.model_dir)
+        except ModelError as exc:
+            print(f"smoking-counter: {exc}", file=sys.stderr)
+            return EXIT_USAGE
+        lm = config.landmarks
+        detector = LandmarkDetector(
+            paths["hand"],
+            paths["face"],
+            max_hands=lm.max_hands,
+            min_hand_confidence=lm.min_hand_confidence,
+            min_face_confidence=lm.min_face_confidence,
+        )
+    logger.info("Event detection is not implemented yet: reporting statistics only")
     logger.info("Source: %s (target %.1f FPS, %dx%d)", source, cap.target_fps, *cap.resolution)
+    if args.always_infer:
+        logger.info("--always-infer: landmark detection runs on every frame")
 
     mg = config.motion_gate
     gate = MotionGate(method=mg.method, threshold=mg.motion_threshold, hold_s=mg.hold_s)
-    window = _GateWindow()
-    total = _GateWindow()
+    window = _StatsWindow()
+    total = _StatsWindow()
     reconnects_seen = 0
 
     src = FrameSource(
@@ -159,6 +237,8 @@ def cmd_run(args: argparse.Namespace, config: Config) -> int:
         src.start()
     except FileNotFoundError as exc:
         print(f"smoking-counter: {exc}", file=sys.stderr)
+        if detector is not None:
+            detector.close()
         return EXIT_ERROR
 
     start = time.monotonic()
@@ -176,53 +256,90 @@ def cmd_run(args: argparse.Namespace, config: Config) -> int:
                 # Frames are processed in memory only and never written to disk.
                 t0 = time.perf_counter()
                 result = gate.update(frame.image, frame.timestamp)
-                elapsed_ms = (time.perf_counter() - t0) * 1000
-                window.add(result.is_open, result.motion_ratio, elapsed_ms)
-                total.add(result.is_open, result.motion_ratio, elapsed_ms)
-                # Landmark inference (#6) will run here only when result.is_open.
+                gate_ms = (time.perf_counter() - t0) * 1000
+                landmarks = None
+                if detector is not None and (result.is_open or args.always_infer):
+                    landmarks = detector.detect(frame.image, frame.timestamp)
+                for w in (window, total):
+                    w.add(result.is_open, result.motion_ratio, gate_ms, landmarks)
             if time.monotonic() >= next_report:
                 next_report += args.stats_interval
                 _print_stats(src, window)
-                window = _GateWindow()
+                window = _StatsWindow()
     except KeyboardInterrupt:
         logger.info("Stopped by user")
     finally:
         src.stop()
+        if detector is not None:
+            detector.close()
     _print_stats(src, total, final=True)
     return EXIT_OK
 
 
-class _GateWindow:
-    """Motion gate counters over a reporting interval."""
+class _StatsWindow:
+    """Counters over a reporting interval (or the whole run)."""
 
     def __init__(self) -> None:
         self.frames = 0
         self.open_frames = 0
         self.max_ratio = 0.0
-        self.total_ms = 0.0
+        self.gate_ms = 0.0
+        self.infer_frames = 0
+        self.face_frames = 0
+        self.hand_frames = 0
+        self.both_frames = 0
+        self.infer_ms = 0.0
+        self.wall_start = time.monotonic()
+        self.cpu_start = time.process_time()
 
-    def add(self, is_open: bool, ratio: float, elapsed_ms: float) -> None:
+    def add(
+        self,
+        is_open: bool,
+        ratio: float,
+        gate_ms: float,
+        landmarks: FrameLandmarks | None,
+    ) -> None:
         self.frames += 1
         self.open_frames += int(is_open)
         self.max_ratio = max(self.max_ratio, ratio)
-        self.total_ms += elapsed_ms
+        self.gate_ms += gate_ms
+        if landmarks is not None:
+            self.infer_frames += 1
+            self.face_frames += int(landmarks.has_face)
+            self.hand_frames += int(landmarks.has_hand)
+            self.both_frames += int(landmarks.has_face and landmarks.has_hand)
+            self.infer_ms += landmarks.inference_ms
 
     def summary(self) -> str:
+        wall = time.monotonic() - self.wall_start
+        cpu = 100 * (time.process_time() - self.cpu_start) / wall if wall > 0 else 0.0
         if self.frames == 0:
-            return "gate_open=- motion_max=- gate_ms=-"
-        return (
-            f"gate_open={100 * self.open_frames / self.frames:.0f}% "
-            f"motion_max={self.max_ratio:.3f} gate_ms={self.total_ms / self.frames:.2f}"
-        )
+            return f"cpu={cpu:.0f}% gate_open=-"
+        parts = [
+            f"cpu={cpu:.0f}%",
+            f"gate_open={100 * self.open_frames / self.frames:.0f}%",
+            f"motion_max={self.max_ratio:.3f}",
+            f"gate_ms={self.gate_ms / self.frames:.2f}",
+        ]
+        if self.infer_frames:
+            n = self.infer_frames
+            parts += [
+                f"inferred={n}",
+                f"face={100 * self.face_frames / n:.0f}%",
+                f"hand={100 * self.hand_frames / n:.0f}%",
+                f"both={100 * self.both_frames / n:.0f}%",
+                f"lm_ms={self.infer_ms / n:.1f}",
+            ]
+        return " ".join(parts)
 
 
-def _print_stats(src: FrameSource, gate: _GateWindow, final: bool = False) -> None:
+def _print_stats(src: FrameSource, window: _StatsWindow, final: bool = False) -> None:
     s = src.stats
     prefix = "done:" if final else "stats:"
     print(
         f"{prefix} fps={s.measured_fps:.1f} emitted={s.frames_emitted} read={s.frames_read} "
         f"dropped={s.frames_dropped} reconnects={s.reconnects} connected={s.connected} "
-        f"{gate.summary()}",
+        f"{window.summary()}",
         flush=True,
     )
 

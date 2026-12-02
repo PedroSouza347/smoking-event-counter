@@ -9,8 +9,11 @@ import numpy as np
 import pytest
 
 from smoking_counter.cli import EXIT_NOT_IMPLEMENTED, EXIT_OK, EXIT_USAGE, main
+from smoking_counter.models import missing_models
 
 DEFAULT_YAML = Path(__file__).resolve().parents[1] / "configs" / "default.yaml"
+MODEL_DIR = Path(__file__).resolve().parents[1] / "models"
+MODELS_PRESENT = not missing_models(MODEL_DIR)
 
 
 def _write_video(path: Path, frames: int = 30, fps: float = 30.0) -> Path:
@@ -74,7 +77,16 @@ def test_config_option_after_subcommand_and_local_override(
     (tmp_path / "local.yaml").write_text(
         f"capture:\n  stream_url: '{video.as_posix()}'\n", encoding="utf-8"
     )
-    code = main(["run", "--config", str(tmp_path / "default.yaml"), "--log-level", "warning"])
+    code = main(
+        [
+            "run",
+            "--no-landmarks",
+            "--config",
+            str(tmp_path / "default.yaml"),
+            "--log-level",
+            "warning",
+        ]
+    )
     assert code == EXIT_OK
     out = capsys.readouterr().out
     # 30 frames at 30 FPS subsampled to 10 FPS -> 10 frames.
@@ -87,12 +99,68 @@ def test_run_source_option_overrides_stream_url(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     video = _write_video(tmp_path / "clip.avi", frames=15, fps=15.0)
-    code = main(["--config", str(DEFAULT_YAML), "run", "--source", str(video), "--seconds", "5"])
+    code = main(
+        [
+            "--config",
+            str(DEFAULT_YAML),
+            "run",
+            "--no-landmarks",
+            "--source",
+            str(video),
+            "--seconds",
+            "5",
+        ]
+    )
     assert code == EXIT_OK
     assert "emitted=15 " in capsys.readouterr().out
 
 
 def test_run_missing_video_file_fails(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    code = main(["--config", str(DEFAULT_YAML), "run", "--source", str(tmp_path / "missing.mp4")])
+    code = main(
+        [
+            "--config",
+            str(DEFAULT_YAML),
+            "run",
+            "--no-landmarks",
+            "--source",
+            str(tmp_path / "missing.mp4"),
+        ]
+    )
     assert code == 1
     assert "Cannot open video file" in capsys.readouterr().err
+
+
+def test_run_without_models_explains_how_to_get_them(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    video = _write_video(tmp_path / "clip.avi")
+    cfg = _config_with_model_dir(tmp_path, tmp_path / "none")
+    code = main(["run", "--config", str(cfg), "--source", str(video)])
+    assert code == EXIT_USAGE
+    assert "smoking-counter models download" in capsys.readouterr().err
+
+
+def test_models_status_reports_missing(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    cfg = _config_with_model_dir(tmp_path, tmp_path / "none")
+    code = main(["models", "status", "--config", str(cfg)])
+    out = capsys.readouterr().out
+    assert code == 1
+    assert "hand_landmarker.task" in out and "MISSING" in out
+
+
+@pytest.mark.skipif(not MODELS_PRESENT, reason="MediaPipe models not downloaded")
+def test_run_with_landmarks_on_video(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    video = _write_video(tmp_path / "clip.avi", frames=15, fps=15.0)
+    cfg = _config_with_model_dir(tmp_path, MODEL_DIR)
+    code = main(["run", "--config", str(cfg), "--source", str(video), "--always-infer"])
+    out = capsys.readouterr().out
+    assert code == EXIT_OK
+    assert "inferred=15 " in out  # every frame went through landmark detection
+    assert "face=0%" in out  # synthetic frames contain no face
+
+
+def _config_with_model_dir(tmp_path: Path, model_dir: Path) -> Path:
+    cfg = tmp_path / "c.yaml"
+    lines = ["landmarks:", f"  model_dir: '{model_dir.as_posix()}'", ""]
+    cfg.write_text("\n".join(lines), encoding="utf-8")
+    return cfg
