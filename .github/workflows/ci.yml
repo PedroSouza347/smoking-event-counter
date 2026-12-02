@@ -64,5 +64,10 @@ jobs:
       - name: Download MediaPipe models (verified by SHA-256)
         run: smoking-counter models download
 
-      - name: Pytest
-        run: pytest -q
+      - name: Pytest with coverage
+        run: pytest -q --cov --cov-report=term-missing
+
+      - name: Coverage of the core logic (features, flame, event FSM) must be at least 90%
+        run: >
+          coverage report --fail-under=90
+          --include="*/smoking_counter/features.py,*/smoking_counter/flame.py,*/smoking_counter/event_fsm.py"
