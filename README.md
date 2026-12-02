@@ -62,6 +62,8 @@ source .venv/bin/activate        # Windows: .venv\Scripts\Activate.ps1
 pip install -e ".[dev]"          # run after activating the virtual environment
 ```
 
+On Linux, MediaPipe also needs the EGL/OpenGL system libraries (Debian/Ubuntu: `sudo apt-get install libegl1 libgles2 libgl1`).
+
 Download the MediaPipe models (about 12 MB, from Google's official model storage; checked with SHA-256 and stored in the git-ignored `models/` folder):
 
 ```bash

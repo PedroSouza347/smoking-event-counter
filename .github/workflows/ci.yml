@@ -46,6 +46,10 @@ jobs:
           python-version: ${{ matrix.python-version }}
           cache: pip
 
+      - name: Install system libraries for MediaPipe (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libegl1 libgles2 libgl1
+
       - name: Install package with dev dependencies
         run: |
           python -m pip install --upgrade pip
