@@ -38,7 +38,7 @@ All data is local. To delete it, stop `smoking-counter run` and delete the files
 - Events and sessions: `data/events.sqlite3` and, if present, `data/events.sqlite3-wal` and `data/events.sqlite3-shm`.
 - Recordings: the files in `recordings/`.
 
-Recommended retention period for evaluation recordings: to be defined in #13.
+Evaluation recordings are kept only until the calibration and final test (#15) are documented, then deleted. The full rules for recording, labeling and deleting are in [METHODOLOGY.md, section 6.5](METHODOLOGY.md#65-storage-and-deletion-of-recordings).
 
 ## 7. Third Parties
 No third party should appear on camera. If someone else enters the frame, recording should be stopped or the data discarded.
