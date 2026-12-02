@@ -20,9 +20,11 @@ Sessions
 --------
 A session is one ``smoking-counter run``. Its start, end and a periodic
 heartbeat are stored, so the number of observed hours is known even when no
-event happens. A session whose process was killed has no end time; the next
-:meth:`EventStore.open` closes it at its last heartbeat with
-``end_reason = 'interrupted'``.
+event happens. A session whose process was killed has no end time. When a
+writer opens the store (``close_stale=True``, the default), open sessions
+without a heartbeat for ``STALE_AFTER_S`` are closed at their last heartbeat
+with ``end_reason = 'interrupted'``. Readers (``close_stale=False``) change
+nothing, so reading while ``run`` is recording does not end its session.
 """
 
 from __future__ import annotations
@@ -74,6 +76,10 @@ MIGRATIONS: tuple[str, ...] = (
     """,
 )
 SCHEMA_VERSION = len(MIGRATIONS)
+
+STALE_AFTER_S = 120.0
+"""An open session without a heartbeat for this long belongs to a dead process.
+Must be well above ``storage.heartbeat_s``."""
 
 
 def utc_iso(wall_time: float) -> str:
@@ -138,8 +144,9 @@ class EventStore:
     The parent directory of ``path`` is created if needed.
     """
 
-    def __init__(self, path: str | Path) -> None:
+    def __init__(self, path: str | Path, close_stale: bool = True) -> None:
         self.path = Path(path)
+        self.close_stale = close_stale
         self._conn: sqlite3.Connection | None = None
 
     # ------------------------------------------------------------ lifecycle
@@ -156,7 +163,8 @@ class EventStore:
         conn.execute("PRAGMA foreign_keys=ON")
         self._conn = conn
         self._migrate()
-        self.close_interrupted_sessions()
+        if self.close_stale:
+            self.close_interrupted_sessions()
         return self
 
     def close(self) -> None:
@@ -231,10 +239,18 @@ class EventStore:
             ),
         )
 
-    def close_interrupted_sessions(self) -> int:
-        """End sessions left open by a killed process at their last heartbeat."""
+    def close_interrupted_sessions(
+        self, stale_after_s: float = STALE_AFTER_S, now: float | None = None
+    ) -> int:
+        """End sessions left open by a killed process at their last heartbeat.
+
+        Only sessions whose last heartbeat is older than ``stale_after_s`` are
+        closed, so a session that another process is still recording is kept.
+        """
+        cutoff = utc_iso((time.time() if now is None else now) - stale_after_s)
         rows = self.conn.execute(
-            "SELECT id, last_seen_utc FROM sessions WHERE ended_utc IS NULL"
+            "SELECT id, last_seen_utc FROM sessions WHERE ended_utc IS NULL AND last_seen_utc < ?",
+            (cutoff,),
         ).fetchall()
         for row in rows:
             wall = _parse_utc(row["last_seen_utc"]).timestamp()
