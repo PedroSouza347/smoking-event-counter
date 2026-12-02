@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import statistics
 import sys
 import time
 from collections.abc import Sequence
@@ -36,6 +37,7 @@ from smoking_counter.config import Config, ConfigError, find_local_override, loa
 if TYPE_CHECKING:
     from smoking_counter.capture import FrameSource
     from smoking_counter.features import ProximityFeature
+    from smoking_counter.flame import FlameResult
     from smoking_counter.landmarks import FrameLandmarks
 
 logger = logging.getLogger("smoking_counter")
@@ -47,6 +49,9 @@ EXIT_OK = 0
 EXIT_ERROR = 1
 EXIT_USAGE = 2
 EXIT_NOT_IMPLEMENTED = 3
+
+FLAME_GAP_S = 1.0
+"""A flame seen after this many seconds without one is reported as a new sighting."""
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -192,6 +197,7 @@ def cmd_run(args: argparse.Namespace, config: Config) -> int:
     # Imported here so `--help` and config errors do not pay the OpenCV import cost.
     from smoking_counter.capture import FrameSource
     from smoking_counter.features import ProximityTracker
+    from smoking_counter.flame import FlameDetector, flame_roi
     from smoking_counter.motion_gate import InferenceScheduler, MotionGate
 
     cap = config.capture
@@ -232,6 +238,17 @@ def cmd_run(args: argparse.Namespace, config: Config) -> int:
         hysteresis=fe.hysteresis,
         face_memory_s=fe.face_memory_s,
     )
+    fl = config.flame
+    flame_detector = FlameDetector(
+        hsv_ranges=[(r.lower, r.upper) for r in fl.hsv_ranges],
+        min_blob_area=fl.min_blob_area,
+        max_blob_area=fl.max_blob_area,
+        core_value=fl.core_value,
+        min_peak_value=fl.min_peak_value,
+        min_color_fraction=fl.min_color_fraction,
+        min_fill_ratio=fl.min_fill_ratio,
+    )
+    last_flame_ts: float | None = None
     window = _StatsWindow()
     total = _StatsWindow()
     reconnects_seen = 0
@@ -265,6 +282,7 @@ def cmd_run(args: argparse.Namespace, config: Config) -> int:
                     gate.reset()
                     scheduler.reset()
                     proximity.reset()
+                    last_flame_ts = None
                 # Frames are processed in memory only and never written to disk.
                 t0 = time.perf_counter()
                 result = gate.update(frame.image, frame.timestamp)
@@ -276,8 +294,28 @@ def cmd_run(args: argparse.Namespace, config: Config) -> int:
                     landmarks = detector.detect(frame.image, frame.timestamp)
                     scheduler.observe(landmarks.hand_near_face(), frame.timestamp)
                     feature = proximity.update(landmarks)
+                    roi = flame_roi(
+                        feature.face,
+                        landmarks.hands,
+                        (frame.image.shape[1], frame.image.shape[0]),
+                        mouth_face_widths=fl.roi_face_widths,
+                        hand_margin_face_widths=fl.hand_margin_face_widths,
+                    )
+                    flame = flame_detector.detect(frame.image, roi)
                 else:
                     feature = None
+                    flame = None
+                if flame is not None and flame.present:
+                    # A flame after at least FLAME_GAP_S without one is a new sighting.
+                    if last_flame_ts is None or frame.timestamp - last_flame_ts > FLAME_GAP_S:
+                        print(
+                            f"flame #{total.flame_sightings + 1}: area={flame.area}px "
+                            f"peak_v={flame.peak_value} confidence={flame.confidence:.2f}",
+                            flush=True,
+                        )
+                        for w in (window, total):
+                            w.flame_sightings += 1
+                    last_flame_ts = frame.timestamp
                 if feature is not None and feature.approach:
                     total_approaches = total.approaches + 1
                     print(
@@ -288,6 +326,7 @@ def cmd_run(args: argparse.Namespace, config: Config) -> int:
                 for w in (window, total):
                     w.add(result.is_open, result.motion_ratio, gate_ms, landmarks, by_hand)
                     w.add_feature(feature)
+                    w.add_flame(flame)
             if time.monotonic() >= next_report:
                 next_report += args.stats_interval
                 _print_stats(src, window)
@@ -321,6 +360,11 @@ class _StatsWindow:
         self.face_widths: list[float] = []
         self.near_frames = 0
         self.approaches = 0
+        self.flame_frames = 0
+        self.flame_sightings = 0
+        self.flame_ms: list[float] = []
+        self.flame_areas: list[int] = []
+        self.flame_conf = 0.0
         self.wall_start = time.monotonic()
         self.cpu_start = time.process_time()
 
@@ -355,6 +399,15 @@ class _StatsWindow:
         self.near_frames += int(feature.near)
         self.approaches += int(feature.approach)
 
+    def add_flame(self, flame: FlameResult | None) -> None:
+        if flame is None or flame.roi is None:
+            return
+        self.flame_ms.append(flame.processing_ms)
+        if flame.present:
+            self.flame_frames += 1
+            self.flame_areas.append(flame.area)
+            self.flame_conf = max(self.flame_conf, flame.confidence)
+
     def summary(self) -> str:
         wall = time.monotonic() - self.wall_start
         cpu = 100 * (time.process_time() - self.cpu_start) / wall if wall > 0 else 0.0
@@ -385,6 +438,16 @@ class _StatsWindow:
             if self.distances:
                 d = sorted(self.distances)
                 parts.append(f"h2m_min={d[0]:.2f} h2m_med={d[len(d) // 2]:.2f}")
+            parts += [
+                f"flame={100 * self.flame_frames / n:.0f}%",
+                f"flames={self.flame_sightings}",
+            ]
+            if self.flame_ms:
+                parts.append(f"flame_ms={statistics.mean(self.flame_ms):.2f}")
+            if self.flame_areas:
+                parts.append(
+                    f"flame_area_max={max(self.flame_areas)} flame_conf_max={self.flame_conf:.2f}"
+                )
         return " ".join(parts)
 
 
