@@ -1,0 +1,95 @@
+# smoking-event-counter
+
+[![CI](https://github.com/PedroSouza347/smoking-event-counter/actions/workflows/ci.yml/badge.svg)](https://github.com/PedroSouza347/smoking-event-counter/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
+A personal behavioral-measurement study. The tool counts how many times a person lights a cigarette while sitting in front of a computer, using a smartphone as the camera and computer vision on the video stream.
+
+> **Status:** early scaffold. No detection logic is implemented yet. See the [roadmap](#roadmap).
+
+## Goal
+
+Produce an objective, time-stamped record of lighting events for one consenting participant (the user), so that consumption over days and hours can be measured and analyzed without manual logging.
+
+## How It Works
+
+A lighting event is a short sequence within a time window: a hand comes close to the mouth, and a small, bright, flame-colored blob appears near the hand or mouth. A software motion gate skips inference when the scene is static. A state machine with debouncing and a cooldown makes sure one lighting action is counted as exactly one event.
+
+```mermaid
+flowchart LR
+    A["Phone camera<br/>DroidCam / IP Webcam"] -->|"MJPEG / RTSP over Wi-Fi"| B[capture]
+    B --> C["motion gate<br/>MOG2 / frame diff"]
+    C -->|motion| D["landmarks<br/>MediaPipe Hands + Face"]
+    C -.->|"static: skip"| B
+    D --> E["features<br/>hand-to-mouth distance"]
+    D --> F["flame detection<br/>HSV blob near hand/mouth"]
+    E --> G["event state machine<br/>window, debounce, cooldown"]
+    F --> G
+    G --> H[("SQLite<br/>events only")]
+    H --> I["analytics<br/>counts, CSV, charts"]
+```
+
+| Module | Responsibility |
+| --- | --- |
+| `capture.py` | Read the phone stream, control FPS, reconnect on drops |
+| `motion_gate.py` | Skip frames without motion |
+| `landmarks.py` | MediaPipe hand and face landmarks |
+| `features.py` | Hand-to-mouth proximity normalized by face size |
+| `flame.py` | Flame/lighter blob heuristic in HSV |
+| `event_fsm.py` | Turn per-frame signals into discrete events |
+| `storage.py` | Persist event records to SQLite |
+| `analytics.py` | Daily/hourly counts, CSV export, charts |
+| `config.py` / `cli.py` | YAML configuration and command-line interface |
+
+## Hardware Requirements
+
+- A computer able to run Python 3.11+ and MediaPipe on CPU.
+- A smartphone running a camera streaming app such as DroidCam or IP Webcam.
+- Phone and computer on the same Wi-Fi network.
+- No webcam and no physical motion sensor. Motion sensing is done in software.
+
+See [docs/PHONE_CAMERA_SETUP.md](docs/PHONE_CAMERA_SETUP.md).
+
+## Quick Start (planned)
+
+The commands below describe the intended interface. They do not work yet.
+
+```bash
+git clone https://github.com/PedroSouza347/smoking-event-counter.git
+cd smoking-event-counter
+python -m venv .venv && source .venv/bin/activate
+pip install -e ".[dev]"
+
+# Set capture.stream_url in configs/default.yaml, then:
+smoking-counter run --config configs/default.yaml
+smoking-counter analyze --by day --export data/events.csv
+```
+
+## Privacy
+
+Privacy by design is a core requirement:
+
+- By default the system **never saves video or images**. It stores only event records: timestamp, confidence score and feature values.
+- Saving raw frames requires an explicit opt-in flag. It exists only to build an evaluation dataset. Frames go to `recordings/` and are never committed.
+- `data/` and `recordings/` are git-ignored. Personal data files and recordings must never be pushed to GitHub.
+
+See [docs/PRIVACY.md](docs/PRIVACY.md).
+
+## Disclaimer
+
+This is a personal behavioral-measurement tool. It is **not a medical device** and is not intended to diagnose, treat or prevent any condition. Counts are estimates and can contain errors.
+
+## Roadmap
+
+| Milestone | Scope |
+| --- | --- |
+| [M1 – Setup & Capture](https://github.com/PedroSouza347/smoking-event-counter/milestone/1) | Dev environment, CI, phone stream ingestion, config and CLI |
+| [M2 – Detection Pipeline](https://github.com/PedroSouza347/smoking-event-counter/milestone/2) | Motion gate, landmarks, features, flame detection, event state machine |
+| [M3 – Data & Analytics](https://github.com/PedroSouza347/smoking-event-counter/milestone/3) | SQLite storage with privacy mode, analytics CLI |
+| [M4 – Evaluation & Documentation](https://github.com/PedroSouza347/smoking-event-counter/milestone/4) | Evaluation protocol, metrics, calibration, tests, documentation |
+
+Methodology: [docs/METHODOLOGY.md](docs/METHODOLOGY.md). Contributing: [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## License
+
+[MIT](LICENSE)
