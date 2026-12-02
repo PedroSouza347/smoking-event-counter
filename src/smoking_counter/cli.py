@@ -112,6 +112,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="seconds between statistics lines (default: 5)",
     )
     run.add_argument(
+        "--debug",
+        action="store_true",
+        help="show a window with landmarks, flame region and state (same as debug.overlay: true); "
+        "press q to stop. Nothing is saved.",
+    )
+    run.add_argument(
         "--no-store",
         action="store_true",
         help="do not save sessions or events to the database (for testing)",
@@ -397,6 +403,13 @@ def cmd_run(args: argparse.Namespace, config: Config) -> int:
         return EXIT_ERROR
 
     store, session_id, recorder = _open_storage(args, config, source)
+    overlay = None
+    if args.debug or config.debug.overlay:
+        from smoking_counter.overlay import OverlayInfo, OverlayWindow, draw_overlay
+
+        # Display only: the overlay is never written to disk.
+        overlay = OverlayWindow()
+        logger.info("Debug overlay on: press q in the window to stop")
     cfg_hash = config_hash(config)
     start = time.monotonic()
     next_report = start + args.stats_interval
@@ -485,11 +498,37 @@ def cmd_run(args: argparse.Namespace, config: Config) -> int:
                         f"hand_distance={event.min_hand_distance:.2f}",
                         flush=True,
                     )
+                proc_ms = (time.perf_counter() - t0) * 1000
+                overlay_ms = None
+                if overlay is not None:
+                    t1 = time.perf_counter()
+                    annotated = draw_overlay(
+                        frame.image,
+                        OverlayInfo(
+                            fps=src.stats.measured_fps,
+                            gate_open=result.is_open,
+                            motion_ratio=result.motion_ratio,
+                            inferred=landmarks is not None,
+                            landmarks=landmarks,
+                            feature=feature,
+                            flame=flame,
+                            state=fsm.state,
+                            events=fsm.events_emitted,
+                            hand_threshold=config.features.hand_to_mouth_threshold,
+                        ),
+                    )
+                    keep_open = overlay.show(annotated)
+                    overlay_ms = (time.perf_counter() - t1) * 1000
+                    if not keep_open:
+                        logger.info("Debug window closed: stopping")
+                        end_reason = "stopped"
+                        break
                 for w in (window, total):
                     w.events += int(event is not None)
                     w.add(result.is_open, result.motion_ratio, gate_ms, landmarks, by_hand)
                     w.add_feature(feature)
                     w.add_flame(flame)
+                    w.add_timing(proc_ms, overlay_ms)
             if store is not None and session_id is not None and time.monotonic() >= next_heartbeat:
                 next_heartbeat += config.storage.heartbeat_s
                 store.heartbeat(session_id, time.time(), src.stats.frames_emitted)
@@ -505,6 +544,8 @@ def cmd_run(args: argparse.Namespace, config: Config) -> int:
         raise
     finally:
         src.stop()
+        if overlay is not None:
+            overlay.close()
         if detector is not None:
             detector.close()
         if recorder is not None:
@@ -588,6 +629,8 @@ class _StatsWindow:
         self.approaches = 0
         self.flame_frames = 0
         self.flame_sightings = 0
+        self.proc_ms: list[float] = []
+        self.overlay_ms: list[float] = []
         self.events = 0
         self.flame_ms: list[float] = []
         self.flame_areas: list[int] = []
@@ -626,6 +669,11 @@ class _StatsWindow:
         self.near_frames += int(feature.near)
         self.approaches += int(feature.approach)
 
+    def add_timing(self, proc_ms: float, overlay_ms: float | None) -> None:
+        self.proc_ms.append(proc_ms)
+        if overlay_ms is not None:
+            self.overlay_ms.append(overlay_ms)
+
     def add_flame(self, flame: FlameResult | None) -> None:
         if flame is None or flame.roi is None:
             return
@@ -646,6 +694,10 @@ class _StatsWindow:
             f"motion_max={self.max_ratio:.3f}",
             f"gate_ms={self.gate_ms / self.frames:.2f}",
         ]
+        if self.proc_ms:
+            parts.append(f"proc_ms={statistics.mean(self.proc_ms):.1f}")
+        if self.overlay_ms:
+            parts.append(f"overlay_ms={statistics.mean(self.overlay_ms):.1f}")
         if self.infer_frames:
             n = self.infer_frames
             parts += [

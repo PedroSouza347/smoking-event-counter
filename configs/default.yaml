@@ -100,7 +100,9 @@ privacy:
   record_frames: false
 
 debug:
-  # Show an OpenCV window with landmarks and detections. Off by default.
+  # Show an OpenCV window with hand landmarks, mouth point, flame search
+  # region, flame blob and the event state. Same as `run --debug`. Press q
+  # in the window to stop. The window is display only: nothing is saved.
   overlay: false
 
 storage:
