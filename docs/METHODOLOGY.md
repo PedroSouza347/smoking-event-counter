@@ -96,6 +96,8 @@ The split is by **session**, never inside a session, because frames of the same 
 3. Use only the calibration sessions to choose thresholds (#15).
 4. Evaluate the chosen configuration on the test sessions **once**, and report that result. If the configuration is changed after looking at test results, the test result is no longer unbiased and this must be stated.
 
+`smoking-counter evaluate` enforces step 4: it evaluates the calibration split by default, and after the first `--split test` run it writes `.test_split_evaluated.json` next to `splits.csv` and refuses another test run unless `--allow-retest` is given. A report from such a re-run carries a note that it is not an unbiased estimate.
+
 ### 6.5 Storage and deletion of recordings
 
 - Recordings exist only when frame recording is explicitly enabled; see [PRIVACY.md](PRIVACY.md).
@@ -104,7 +106,22 @@ The split is by **session**, never inside a session, because frames of the same 
 - After calibration and the final test (#15) are documented, delete the videos. Keep `labels.csv` and `splits.csv` only if they contain no personal notes.
 
 ## 7. Metrics
-Precision, recall, F1 score and false positives per hour of observation. See issue #14.
+
+`smoking-counter evaluate` replays each recording through the same pipeline as the live `run` command (`smoking_counter.pipeline`), with frames timestamped by their position in the video. Each confirmed event is a prediction at the video time of the frame that confirmed it. Predictions are matched to labels with the rule of section 6.3, and then:
+
+| Metric | Definition | Undefined when |
+| --- | --- | --- |
+| Precision | TP / (TP + FP) | there is no prediction |
+| Recall | TP / (TP + FN) | there is no `lighting` label |
+| F1 | 2 TP / (2 TP + FP + FN), the harmonic mean of precision and recall | there is no prediction and no label |
+| False positives per hour | FP / recorded hours | nothing was recorded |
+
+- The recorded hours are the total duration of the evaluated videos (frame count / frame rate), not the time between the first and last event. A session with no events still adds its hours.
+- Totals add up TP, FP, FN and hours over sessions before computing the ratios (micro-average).
+- False positives are also counted by cause: the type of the negative label they fall in, `lighting_duplicate` for a second prediction for the same lighting action, or `unlabeled`.
+- Undefined values are written as `null` in JSON and `-` in Markdown, never as 0.
+
+Matching and metrics are pure functions (`smoking_counter.evaluation.match_session`, `Metrics`) tested against hand-computed values.
 
 ## 8. Threshold Calibration
 Procedure and results. See issue #15.

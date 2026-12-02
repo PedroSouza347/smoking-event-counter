@@ -230,6 +230,11 @@ class FrameSource:
         return self._stop.is_set() or self._finished
 
     @property
+    def file_fps(self) -> float:
+        """Frame rate of a local file once opened (0 for live streams)."""
+        return self._file_fps
+
+    @property
     def stats(self) -> CaptureStats:
         with self._lock:
             times = list(self._emit_times)

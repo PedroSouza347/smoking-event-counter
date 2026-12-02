@@ -88,8 +88,6 @@ smoking-counter events                 # observed hours and saved lighting event
 smoking-counter --help
 ```
 
-Planned command: `smoking-counter evaluate` (#14).
-
 ### Analyzing the data
 
 ```bash
@@ -112,6 +110,21 @@ Days and hours are in local time. Every day in the range is listed, including da
 Charts are PNG files with aggregated numbers only, written to `reports/` (git-ignored) unless a path is given: `--chart my_chart.png`.
 
 The free DroidCam app serves one client at a time. Close the DroidCam Windows client before running `smoking-counter`.
+
+### Evaluating on labeled recordings
+
+With recordings, `labels.csv` and `splits.csv` in `recordings/` (see [docs/METHODOLOGY.md](docs/METHODOLOGY.md) section 6):
+
+```bash
+smoking-counter evaluate                       # calibration split (the default when splits.csv exists)
+smoking-counter evaluate --split all           # every recording
+smoking-counter evaluate --split test          # held-out test split: allowed once
+smoking-counter evaluate --recordings D:/rec --labels D:/rec/labels.csv --output reports/eval
+```
+
+The full pipeline runs offline on every recording, as fast as the computer allows. Predicted events are matched to the `lighting` labels, and TP, FP, FN, precision, recall, F1 and false positives per hour are reported per session and in total. The reports go to `reports/evaluation/` (git-ignored): `evaluation_<split>_<time>.json`, `.md`, and `_predictions.csv` with the predicted event times.
+
+The test split can be evaluated only once. A second run needs `--allow-retest`, and its report states that the result is no longer unbiased.
 
 ## Privacy
 

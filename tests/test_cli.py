@@ -8,7 +8,7 @@ import cv2
 import numpy as np
 import pytest
 
-from smoking_counter.cli import EXIT_NOT_IMPLEMENTED, EXIT_OK, EXIT_USAGE, main
+from smoking_counter.cli import EXIT_OK, EXIT_USAGE, main
 from smoking_counter.models import missing_models
 
 DEFAULT_YAML = Path(__file__).resolve().parents[1] / "configs" / "default.yaml"
@@ -46,15 +46,6 @@ def test_command_is_required(capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit) as info:
         main([])
     assert info.value.code == 2
-
-
-@pytest.mark.parametrize(("command", "issue"), [("evaluate", "#14")])
-def test_unimplemented_commands(
-    command: str, issue: str, capsys: pytest.CaptureFixture[str]
-) -> None:
-    code = main([command, "--config", str(DEFAULT_YAML)])
-    assert code == EXIT_NOT_IMPLEMENTED
-    assert issue in capsys.readouterr().err
 
 
 def test_invalid_config_exits_with_usage_error(
