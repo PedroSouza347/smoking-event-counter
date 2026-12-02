@@ -29,6 +29,7 @@ import statistics
 import sys
 import time
 from collections.abc import Sequence
+from datetime import date
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -155,9 +156,31 @@ def build_parser() -> argparse.ArgumentParser:
     events.set_defaults(handler=cmd_events)
 
     analyze = sub.add_parser(
-        "analyze", parents=[common], help="daily/hourly counts and charts (not implemented yet)"
+        "analyze",
+        parents=[common],
+        help="daily/hourly counts, CSV export and charts",
+        description="Count saved lighting events per day or per hour of day (local time), "
+        "with the observed hours and events per observed hour.",
     )
-    analyze.set_defaults(handler=_not_implemented("analyze", 12))
+    analyze.add_argument(
+        "--by", choices=("day", "hour"), default="day", help="grouping (default: day)"
+    )
+    analyze.add_argument(
+        "--from", dest="date_from", type=_parse_date, help="first day, YYYY-MM-DD (inclusive)"
+    )
+    analyze.add_argument(
+        "--to", dest="date_to", type=_parse_date, help="last day, YYYY-MM-DD (inclusive)"
+    )
+    analyze.add_argument("--export", type=Path, metavar="CSV", help="write the table to a CSV file")
+    analyze.add_argument(
+        "--chart",
+        nargs="?",
+        const=True,
+        default=None,
+        metavar="PNG",
+        help="render a PNG chart (default path: reports/events_by_<day|hour>.png)",
+    )
+    analyze.set_defaults(handler=cmd_analyze)
 
     evaluate = sub.add_parser(
         "evaluate",
@@ -197,7 +220,8 @@ def cmd_events(args: argparse.Namespace, config: Config) -> int:
     if not path.exists():
         print(f"No database yet at {path}. Run `smoking-counter run` first.")
         return EXIT_OK
-    with EventStore(path) as store:
+    # Read only: a session that `run` is recording right now stays open.
+    with EventStore(path, close_stale=False) as store:
         sessions = store.sessions()
         events = store.events()
     hours = sum(s.duration_s for s in sessions) / 3600
@@ -214,6 +238,51 @@ def cmd_events(args: argparse.Namespace, config: Config) -> int:
             f"  #{e.id} {e.ts_local[:19]} confidence={e.confidence:.2f} "
             f"session={e.session_id} {json.dumps(e.features, sort_keys=True)}"
         )
+    return EXIT_OK
+
+
+# ------------------------------------------------------------------------ analyze
+
+REPORTS_DIR = Path("reports")
+
+
+def _parse_date(value: str) -> date:
+    try:
+        return date.fromisoformat(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"expected YYYY-MM-DD, got {value!r}") from None
+
+
+def cmd_analyze(args: argparse.Namespace, config: Config) -> int:
+    from smoking_counter import analytics
+
+    if args.date_from and args.date_to and args.date_from > args.date_to:
+        print("smoking-counter analyze: --from is after --to", file=sys.stderr)
+        return EXIT_USAGE
+    path = Path(config.storage.database_path)
+    if not path.exists():
+        print(f"No database yet at {path}. Run `smoking-counter run` first.")
+        return EXIT_OK
+    events, sessions = analytics.load(path)
+    table, summary = analytics.aggregate(events, sessions, args.by, args.date_from, args.date_to)
+    if table.empty:
+        print("No sessions or events in the selected range.")
+        return EXIT_OK
+
+    print(table.to_string(index=False, na_rep="-", float_format=lambda v: f"{v:.2f}"))
+    per_hour = summary.events_per_hour
+    per_day = summary.events_per_day
+    print(
+        f"\ntotal: {summary.events} events in {summary.observed_hours:.2f} observed hours "
+        f"over {summary.days} days; "
+        f"{'-' if per_hour is None else f'{per_hour:.2f}'} per observed hour, "
+        f"{'-' if per_day is None else f'{per_day:.2f}'} per day"
+    )
+    if args.export:
+        print(f"CSV written to {analytics.export_csv(table, args.export)}")
+    if args.chart:
+        chart = REPORTS_DIR / f"events_by_{args.by}.png" if args.chart is True else args.chart
+        print(f"Chart written to {analytics.render_chart(table, args.by, chart)}")
     return EXIT_OK
 
 

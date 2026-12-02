@@ -48,7 +48,7 @@ def test_command_is_required(capsys: pytest.CaptureFixture[str]) -> None:
     assert info.value.code == 2
 
 
-@pytest.mark.parametrize(("command", "issue"), [("analyze", "#12"), ("evaluate", "#14")])
+@pytest.mark.parametrize(("command", "issue"), [("evaluate", "#14")])
 def test_unimplemented_commands(
     command: str, issue: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -243,3 +243,42 @@ def test_events_command(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> N
     out = capsys.readouterr().out
     assert "sessions: 1, observed: 1.00 h, events: 1" in out
     assert "confidence=0.75" in out and '"flame_frames": 3' in out
+
+
+def test_analyze_command(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    from datetime import datetime
+
+    from smoking_counter.storage import EventStore
+
+    assert main(["analyze", "--config", str(DEFAULT_YAML)]) == EXIT_OK
+    assert "No database yet" in capsys.readouterr().out
+
+    def wall(text: str) -> float:
+        return datetime.fromisoformat(text).timestamp()
+
+    with EventStore(tmp_path / "data" / "events.sqlite3") as store:
+        sid = store.start_session("phone", "h", wall("2026-03-02 08:00"))
+        store.insert_event(wall("2026-03-02 09:00"), 0.7, {}, "h", sid)
+        store.end_session(sid, wall("2026-03-02 10:00"), 0)
+    args = ["analyze", "--config", str(DEFAULT_YAML), "--export", "out.csv", "--chart"]
+    assert main(args) == EXIT_OK
+    out = capsys.readouterr().out
+    assert "2026-03-02" in out
+    assert "total: 1 events in 2.00 observed hours over 1 days; 0.50 per observed hour" in out
+    assert (
+        (tmp_path / "out.csv")
+        .read_text(encoding="utf-8")
+        .startswith("date,events,observed_hours,events_per_hour")
+    )
+    assert (tmp_path / "reports" / "events_by_day.png").exists()
+
+    assert main(["analyze", "--config", str(DEFAULT_YAML), "--by", "hour"]) == EXIT_OK
+    assert "hour" in capsys.readouterr().out
+
+
+def test_analyze_rejects_bad_dates(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit):
+        main(["analyze", "--config", str(DEFAULT_YAML), "--from", "02/03/2026"])
+    assert "YYYY-MM-DD" in capsys.readouterr().err
+    args = ["analyze", "--config", str(DEFAULT_YAML), "--from", "2026-03-05", "--to", "2026-03-01"]
+    assert main(args) == EXIT_USAGE
