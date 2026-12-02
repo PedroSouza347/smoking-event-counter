@@ -88,6 +88,9 @@ class FlameConfig:
 class EventsConfig:
     event_window_s: float = 3.0
     cooldown_s: float = 60.0
+    min_flame_frames: int = 3
+    max_flame_gap_s: float = 0.5
+    max_hand_distance: float = 1.0
 
 
 @dataclass(frozen=True)
@@ -347,6 +350,14 @@ def _validate(cfg: Config) -> None:
     e = cfg.events
     check(e.event_window_s > 0, "events.event_window_s", "must be > 0", e.event_window_s)
     check(e.cooldown_s >= 0, "events.cooldown_s", "must be >= 0", e.cooldown_s)
+    check(e.min_flame_frames >= 1, "events.min_flame_frames", "must be >= 1", e.min_flame_frames)
+    check(e.max_flame_gap_s > 0, "events.max_flame_gap_s", "must be > 0", e.max_flame_gap_s)
+    check(
+        e.max_hand_distance > 0,
+        "events.max_hand_distance",
+        "must be > 0",
+        e.max_hand_distance,
+    )
 
     p = cfg.privacy
     check(
