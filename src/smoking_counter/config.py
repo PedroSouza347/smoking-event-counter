@@ -75,7 +75,13 @@ class HSVRange:
 class FlameConfig:
     hsv_ranges: tuple[HSVRange, ...] = (HSVRange(lower=(0, 120, 200), upper=(35, 255, 255)),)
     min_blob_area: int = 4
-    max_blob_area: int = 400
+    max_blob_area: int = 1500
+    core_value: int = 245
+    min_peak_value: int = 240
+    min_color_fraction: float = 0.2
+    min_fill_ratio: float = 0.3
+    roi_face_widths: float = 1.0
+    hand_margin_face_widths: float = 0.5
 
 
 @dataclass(frozen=True)
@@ -323,6 +329,19 @@ def _validate(cfg: Config) -> None:
         "flame.max_blob_area",
         "must be >= flame.min_blob_area",
         f.max_blob_area,
+    )
+    for name in ("core_value", "min_peak_value"):
+        v = getattr(f, name)
+        check(0 <= v <= 255, f"flame.{name}", "must be between 0 and 255", v)
+    for name in ("min_color_fraction", "min_fill_ratio"):
+        v = getattr(f, name)
+        check(0 <= v <= 1, f"flame.{name}", "must be between 0 and 1", v)
+    check(f.roi_face_widths > 0, "flame.roi_face_widths", "must be > 0", f.roi_face_widths)
+    check(
+        f.hand_margin_face_widths >= 0,
+        "flame.hand_margin_face_widths",
+        "must be >= 0",
+        f.hand_margin_face_widths,
     )
 
     e = cfg.events

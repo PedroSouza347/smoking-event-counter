@@ -60,9 +60,22 @@ flame:
   hsv_ranges:
     - lower: [0, 120, 200]
       upper: [35, 255, 255]
-  # Minimum and maximum blob area in pixels at processing resolution.
+  # Minimum and maximum blob area in pixels at capture resolution.
   min_blob_area: 4
-  max_blob_area: 400
+  max_blob_area: 1500
+  # Pixels at least this bright (V) are candidates whatever their color:
+  # the overexposed, almost white flame core.
+  core_value: 245
+  # The brightest pixel of a blob must reach this V (0-255).
+  min_peak_value: 240
+  # Fraction of blob pixels that must be flame-colored (rejects white glare).
+  min_color_fraction: 0.2
+  # Blob area / bounding box area (rejects thin lines and edges).
+  min_fill_ratio: 0.3
+  # Search region: a square of this half size (in face widths) around the
+  # mouth, plus each hand near the face with this margin (in face widths).
+  roi_face_widths: 1.0
+  hand_margin_face_widths: 0.5
 
 events:
   # Time window in seconds in which proximity and flame must co-occur.
