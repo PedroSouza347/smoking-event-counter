@@ -49,3 +49,9 @@ models/
 *.jpeg
 *.png
 !docs/**/*.png
+
+# Coverage reports
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
