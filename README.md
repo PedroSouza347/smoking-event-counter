@@ -87,7 +87,28 @@ smoking-counter events                 # observed hours and saved lighting event
 smoking-counter --help
 ```
 
-Planned commands: `smoking-counter analyze` (#12) and `smoking-counter evaluate` (#14).
+Planned command: `smoking-counter evaluate` (#14).
+
+### Analyzing the data
+
+```bash
+smoking-counter analyze                                   # events per day
+smoking-counter analyze --by hour                         # events per hour of day
+smoking-counter analyze --from 2026-03-01 --to 2026-03-31 # date range (inclusive)
+smoking-counter analyze --export daily.csv --chart        # CSV + reports/events_by_day.png
+```
+
+Days and hours are in local time. Every day in the range is listed, including days with zero events. The CSV has one row per period:
+
+| Column | Meaning |
+| --- | --- |
+| `date` (`--by day`) | Local date, `YYYY-MM-DD` |
+| `hour` (`--by hour`) | Local hour of day, `0`–`23`, summed over all days in the range |
+| `events` | Number of lighting events |
+| `observed_hours` | Hours the camera was observing (from the run sessions) |
+| `events_per_hour` | `events / observed_hours`; empty when nothing was observed |
+
+Charts are PNG files with aggregated numbers only, written to `reports/` (git-ignored) unless a path is given: `--chart my_chart.png`.
 
 The free DroidCam app serves one client at a time. Close the DroidCam Windows client before running `smoking-counter`.
 
