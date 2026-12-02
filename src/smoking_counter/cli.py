@@ -35,6 +35,7 @@ from smoking_counter.config import Config, ConfigError, find_local_override, loa
 
 if TYPE_CHECKING:
     from smoking_counter.capture import FrameSource
+    from smoking_counter.features import ProximityFeature
     from smoking_counter.landmarks import FrameLandmarks
 
 logger = logging.getLogger("smoking_counter")
@@ -190,6 +191,7 @@ def cmd_models(args: argparse.Namespace, config: Config) -> int:
 def cmd_run(args: argparse.Namespace, config: Config) -> int:
     # Imported here so `--help` and config errors do not pay the OpenCV import cost.
     from smoking_counter.capture import FrameSource
+    from smoking_counter.features import ProximityTracker
     from smoking_counter.motion_gate import InferenceScheduler, MotionGate
 
     cap = config.capture
@@ -223,6 +225,13 @@ def cmd_run(args: argparse.Namespace, config: Config) -> int:
     mg = config.motion_gate
     gate = MotionGate(method=mg.method, threshold=mg.motion_threshold, hold_s=mg.hold_s)
     scheduler = InferenceScheduler(hold_s=mg.hold_s, always=args.always_infer)
+    fe = config.features
+    proximity = ProximityTracker(
+        threshold=fe.hand_to_mouth_threshold,
+        window=fe.smoothing_window,
+        hysteresis=fe.hysteresis,
+        face_memory_s=fe.face_memory_s,
+    )
     window = _StatsWindow()
     total = _StatsWindow()
     reconnects_seen = 0
@@ -255,6 +264,7 @@ def cmd_run(args: argparse.Namespace, config: Config) -> int:
                     reconnects_seen = src.stats.reconnects
                     gate.reset()
                     scheduler.reset()
+                    proximity.reset()
                 # Frames are processed in memory only and never written to disk.
                 t0 = time.perf_counter()
                 result = gate.update(frame.image, frame.timestamp)
@@ -265,8 +275,19 @@ def cmd_run(args: argparse.Namespace, config: Config) -> int:
                     by_hand = not result.is_open and not scheduler.always
                     landmarks = detector.detect(frame.image, frame.timestamp)
                     scheduler.observe(landmarks.hand_near_face(), frame.timestamp)
+                    feature = proximity.update(landmarks)
+                else:
+                    feature = None
+                if feature is not None and feature.approach:
+                    total_approaches = total.approaches + 1
+                    print(
+                        f"approach #{total_approaches}: hand at mouth, "
+                        f"distance={feature.smoothed:.2f} face widths",
+                        flush=True,
+                    )
                 for w in (window, total):
                     w.add(result.is_open, result.motion_ratio, gate_ms, landmarks, by_hand)
+                    w.add_feature(feature)
             if time.monotonic() >= next_report:
                 next_report += args.stats_interval
                 _print_stats(src, window)
@@ -296,6 +317,10 @@ class _StatsWindow:
         self.infer_ms = 0.0
         self.by_hand_frames = 0
         self.near_face_frames = 0
+        self.distances: list[float] = []
+        self.face_widths: list[float] = []
+        self.near_frames = 0
+        self.approaches = 0
         self.wall_start = time.monotonic()
         self.cpu_start = time.process_time()
 
@@ -319,6 +344,16 @@ class _StatsWindow:
             self.infer_ms += landmarks.inference_ms
             self.by_hand_frames += int(by_hand)
             self.near_face_frames += int(landmarks.hand_near_face())
+            if landmarks.face is not None:
+                self.face_widths.append(landmarks.face.width)
+
+    def add_feature(self, feature: ProximityFeature | None) -> None:
+        if feature is None:
+            return
+        if feature.smoothed is not None:
+            self.distances.append(feature.smoothed)
+        self.near_frames += int(feature.near)
+        self.approaches += int(feature.approach)
 
     def summary(self) -> str:
         wall = time.monotonic() - self.wall_start
@@ -341,7 +376,15 @@ class _StatsWindow:
                 f"hand_near_face={100 * self.near_face_frames / n:.0f}%",
                 f"kept_by_hand={self.by_hand_frames}",
                 f"lm_ms={self.infer_ms / n:.1f}",
+                f"at_mouth={100 * self.near_frames / n:.0f}%",
+                f"approaches={self.approaches}",
             ]
+            if self.face_widths:
+                w = sorted(self.face_widths)
+                parts.append(f"face_w={w[len(w) // 2]:.0f}px")
+            if self.distances:
+                d = sorted(self.distances)
+                parts.append(f"h2m_min={d[0]:.2f} h2m_med={d[len(d) // 2]:.2f}")
         return " ".join(parts)
 
 
