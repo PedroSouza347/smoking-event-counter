@@ -15,6 +15,7 @@ class, so an evaluation measures exactly the logic that runs live.
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol
 
@@ -118,26 +119,74 @@ class Pipeline:
         self.proximity.reset()
 
     def process(self, image: np.ndarray, timestamp: float) -> FrameOutput:
+        """Run every stage on one frame."""
+        out = self.observe(image, timestamp)
+        if out.landmarks is None or out.feature is None:
+            return out
+        flame = detect_flame(self.flame_detector, self.config, image, out.landmarks, out.feature)
+        event = self.fsm.update(
+            FrameSignals(timestamp, out.feature.smoothed, flame.present, flame.confidence)
+        )
+        return FrameOutput(
+            out.gate, out.gate_ms, out.landmarks, out.feature, flame, event, out.by_hand
+        )
+
+    def observe(self, image: np.ndarray, timestamp: float) -> FrameOutput:
+        """Motion gate, landmarks and proximity only (no flame, no state machine).
+
+        Calibration uses this to compute the landmarks once and try many flame
+        and event settings on them.
+        """
         t0 = time.perf_counter()
         gate = self.gate.update(image, timestamp)
         gate_ms = (time.perf_counter() - t0) * 1000
         if self.detector is None or not self.scheduler.should_infer(gate.is_open, timestamp):
             return FrameOutput(gate, gate_ms, None, None, None, None, False)
-
         by_hand = not gate.is_open and not self.scheduler.always
         landmarks = self.detector.detect(image, timestamp)
         self.scheduler.observe(landmarks.hand_near_face(), timestamp)
         feature = self.proximity.update(landmarks)
-        fl = self.config.flame
-        roi = flame_roi(
-            feature.face,
-            landmarks.hands,
-            (image.shape[1], image.shape[0]),
-            mouth_face_widths=fl.roi_face_widths,
-            hand_margin_face_widths=fl.hand_margin_face_widths,
-        )
-        flame = self.flame_detector.detect(image, roi)
-        event = self.fsm.update(
-            FrameSignals(timestamp, feature.smoothed, flame.present, flame.confidence)
-        )
-        return FrameOutput(gate, gate_ms, landmarks, feature, flame, event, by_hand)
+        return FrameOutput(gate, gate_ms, landmarks, feature, None, None, by_hand)
+
+
+def detect_flame(
+    detector: FlameDetector,
+    config: Config,
+    image: np.ndarray,
+    landmarks: FrameLandmarks,
+    feature: ProximityFeature,
+) -> FlameResult:
+    """Flame search in the region around the mouth and the hands near the face."""
+    fl = config.flame
+    roi = flame_roi(
+        feature.face,
+        landmarks.hands,
+        (image.shape[1], image.shape[0]),
+        mouth_face_widths=fl.roi_face_widths,
+        hand_margin_face_widths=fl.hand_margin_face_widths,
+    )
+    return detector.detect(image, roi)
+
+
+def make_landmark_detector(config: Config) -> Detector:
+    """MediaPipe hand and face detector. Raises ModelError if a model file is missing."""
+    from smoking_counter.landmarks import LandmarkDetector
+    from smoking_counter.models import require_models
+
+    paths = require_models(config.landmarks.model_dir)
+    lm = config.landmarks
+    return LandmarkDetector(
+        paths["hand"],
+        paths["face"],
+        max_hands=lm.max_hands,
+        min_hand_confidence=lm.min_hand_confidence,
+        min_face_confidence=lm.min_face_confidence,
+    )
+
+
+def landmark_detector_factory(config: Config) -> Callable[[], Detector]:
+    """Check the model files now; return a function that creates a new detector."""
+    from smoking_counter.models import require_models
+
+    require_models(config.landmarks.model_dir)
+    return lambda: make_landmark_detector(config)

@@ -150,6 +150,18 @@ def load_config(path: str | Path, override: str | Path | None = None) -> Config:
     return config
 
 
+def with_overrides(config: Config, overrides: dict[str, Any]) -> Config:
+    """Return ``config`` with ``overrides`` merged on top, validated like a file.
+
+    ``overrides`` has the same shape as a YAML override file, for example
+    ``{"events": {"cooldown_s": 30}}``.
+    """
+    data = _deep_merge(dataclasses.asdict(config), overrides)
+    merged = _build(Config, data, "")
+    _validate(merged)
+    return merged
+
+
 def find_local_override(config_path: str | Path) -> Path | None:
     """Return ``local.yaml`` next to ``config_path`` if it exists."""
     candidate = Path(config_path).parent / LOCAL_OVERRIDE_NAME
