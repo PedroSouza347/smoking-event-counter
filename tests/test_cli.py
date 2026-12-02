@@ -16,6 +16,13 @@ MODEL_DIR = Path(__file__).resolve().parents[1] / "models"
 MODELS_PRESENT = not missing_models(MODEL_DIR)
 
 
+@pytest.fixture(autouse=True)
+def _in_tmp_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run every CLI test in a temporary directory, so relative paths such as
+    data/events.sqlite3 never touch the repository."""
+    monkeypatch.chdir(tmp_path)
+
+
 def _write_video(path: Path, frames: int = 30, fps: float = 30.0) -> Path:
     writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"MJPG"), fps, (64, 48))
     for i in range(frames):
@@ -164,3 +171,75 @@ def _config_with_model_dir(tmp_path: Path, model_dir: Path) -> Path:
     lines = ["landmarks:", f"  model_dir: '{model_dir.as_posix()}'", ""]
     cfg.write_text("\n".join(lines), encoding="utf-8")
     return cfg
+
+
+# ---------------------------------------------------------------- storage
+
+MEDIA_SUFFIXES = {".jpg", ".jpeg", ".png", ".bmp", ".mp4", ".avi", ".mkv", ".mov", ".webm"}
+
+
+def _files(root: Path) -> set[Path]:
+    return {p for p in root.rglob("*") if p.is_file()}
+
+
+def test_run_saves_session_and_writes_no_images(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from smoking_counter.storage import EventStore
+
+    video = _write_video(tmp_path / "clip.avi", frames=15, fps=15.0)
+    before = _files(tmp_path)
+    code = main(["--config", str(DEFAULT_YAML), "run", "--no-landmarks", "--source", str(video)])
+    assert code == EXIT_OK
+    new_files = _files(tmp_path) - before
+    # Privacy mode (the default): only the database, no image or video anywhere.
+    assert not [p for p in new_files if p.suffix.lower() in MEDIA_SUFFIXES]
+    assert not (tmp_path / "recordings").exists()
+    db = tmp_path / "data" / "events.sqlite3"
+    assert db in new_files
+    with EventStore(db) as store:
+        (session,) = store.sessions()
+    assert session.end_reason == "finished"
+    assert session.frames == 15
+    assert session.source == "clip.avi"  # file name only
+
+
+def test_run_no_store_writes_nothing(tmp_path: Path) -> None:
+    video = _write_video(tmp_path / "clip.avi")
+    before = _files(tmp_path)
+    args = ["--config", str(DEFAULT_YAML), "run", "--no-landmarks", "--no-store"]
+    assert main([*args, "--source", str(video)]) == EXIT_OK
+    assert _files(tmp_path) == before
+
+
+def test_run_records_frames_only_when_opted_in(tmp_path: Path) -> None:
+    video = _write_video(tmp_path / "clip.avi", frames=15, fps=15.0)
+    cfg = tmp_path / "rec.yaml"
+    cfg.write_text(
+        "privacy:\n  privacy_mode: false\n  record_frames: true\n"
+        f"storage:\n  recordings_dir: '{(tmp_path / 'rec').as_posix()}'\n",
+        encoding="utf-8",
+    )
+    code = main(["run", "--config", str(cfg), "--no-landmarks", "--source", str(video)])
+    assert code == EXIT_OK
+    (recording,) = (tmp_path / "rec").iterdir()
+    assert recording.suffix == ".mp4" and recording.name.startswith("session_1_")
+    cap = cv2.VideoCapture(str(recording))
+    assert int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) == 15
+    cap.release()
+
+
+def test_events_command(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    from smoking_counter.storage import EventStore
+
+    assert main(["events", "--config", str(DEFAULT_YAML)]) == EXIT_OK
+    assert "No database yet" in capsys.readouterr().out
+
+    with EventStore(tmp_path / "data" / "events.sqlite3") as store:
+        sid = store.start_session("http://phone:4747/video", "abc", 1_700_000_000.0)
+        store.insert_event(1_700_000_100.0, 0.75, {"flame_frames": 3}, "abc", sid)
+        store.end_session(sid, 1_700_003_600.0, 100)
+    assert main(["events", "--config", str(DEFAULT_YAML)]) == EXIT_OK
+    out = capsys.readouterr().out
+    assert "sessions: 1, observed: 1.00 h, events: 1" in out
+    assert "confidence=0.75" in out and '"flame_frames": 3' in out
