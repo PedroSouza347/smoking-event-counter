@@ -1,6 +1,12 @@
 # Default configuration for smoking-event-counter.
-# All values are placeholders. They will be validated and calibrated in later
-# milestones (see issues #3 and #15).
+# Values are validated on load (unknown keys and out-of-range values are
+# rejected). Detection thresholds are placeholders until calibration (#15).
+#
+# Personal settings such as your phone's stream URL go in configs/local.yaml,
+# which is git-ignored and merged on top of this file automatically:
+#
+#   capture:
+#     stream_url: "http://<phone-ip>:4747/video"
 
 capture:
   # Stream URL exposed by the phone app.
@@ -12,8 +18,11 @@ capture:
   target_fps: 15
   # Processing resolution [width, height]. Frames are resized to this size.
   resolution: [640, 480]
-  # Seconds to wait between reconnection attempts.
+  # Seconds between reconnection attempts.
   reconnect_interval_s: 2.0
+  # Seconds without frames before the stream is considered dropped. Also used
+  # as the network open/read timeout.
+  stall_timeout_s: 3.0
 
 motion_gate:
   # Method: "mog2" or "frame_diff".
