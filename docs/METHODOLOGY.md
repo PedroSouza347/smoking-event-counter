@@ -1,21 +1,113 @@
 # Methodology
 
-> Status: outline. To be completed in issue #17.
+This document describes what the counter measures, how it works, how it is evaluated and what its limits are. It describes the implemented behavior; the code and the default configuration (`configs/default.yaml`) are the reference, and a test (`tests/test_docs.py`) checks that the parameter table in section 3.2 matches the defaults.
 
 ## 1. Study Scope
-Personal behavioral-measurement study. A single, consenting participant is observed while sitting at a computer. The measured quantity is the number of lighting events over time. This is not a medical device and does not provide diagnosis or treatment.
+
+- **Purpose.** A personal behavioral-measurement study: one consenting participant (the user) wants an objective, time-stamped count of how often they light a cigarette while sitting at their computer, without logging it by hand.
+- **Measured quantity.** The number of lighting events over time, and the hours during which the camera was observing, so that counts can be compared as events per observed hour, per day or per hour of day.
+- **Setting.** The participant sits at a desk facing a smartphone camera placed about 50 to 100 cm away (see [PHONE_CAMERA_SETUP.md](PHONE_CAMERA_SETUP.md)). Only that person should be in view.
+- **Outside the scope.** Smoking away from the desk, cigarettes lit outside the camera view, and how much of each cigarette is smoked. A lighting event is a proxy for "a cigarette was started", not a measure of consumption or exposure.
+- **Not a medical device.** The tool does not diagnose, treat or prevent any condition, and its counts are estimates that contain errors (section 9). It makes no judgment about the behavior it measures.
 
 ## 2. Event Definition
-A lighting event is a short sequence within a configurable time window in which (a) a hand comes close to the mouth region and (b) a small, bright, high-saturation, flame-colored blob appears near the hand or mouth.
+
+A **lighting event** is one action of lighting a cigarette at the desk: the hand holding a lighter comes to the mouth and a flame appears there. Operationally, an event is counted when, within a short time window:
+
+1. a hand is near the mouth (a fingertip or the palm center within `events.max_hand_distance` face widths of the mouth center), and
+2. a small, bright, flame-colored blob is seen near the mouth or a hand near the face, on at least `events.min_flame_frames` frames of one flame (short gaps allowed).
+
+Several flame attempts for the same cigarette (the lighter goes out and is struck again) are **one** event: after an event, nothing is counted for `events.cooldown_s` seconds. This is also the labeling rule (section 6.2).
 
 ## 3. Pipeline
-Phone camera stream, capture, software motion gate, MediaPipe landmarks, features and flame detection, event state machine, SQLite storage, analytics.
+
+### 3.1 Stages
+
+Each frame goes through the stages below, in memory. The same code (`smoking_counter.pipeline.Pipeline`) is used by the live `run` command and by the offline `evaluate` command.
+
+1. **Capture** (`capture.py`). The phone streams MJPEG or RTSP over the local Wi-Fi (DroidCam or IP Webcam). A reader thread keeps only the newest frame, so latency does not build up, and output is limited to `capture.target_fps` (15) at 640x480. A stalled or broken stream is reopened every `capture.reconnect_interval_s`. A video file can be used instead; its frames are timestamped by their position in the video.
+2. **Motion gate** (`motion_gate.py`). The frame is reduced to 160 px wide, converted to gray and blurred, and compared with a background model (MOG2 by default). If at least `motion_gate.motion_threshold` (1%) of the pixels changed, the gate opens, and it stays open for `motion_gate.hold_s` after the motion stops. Landmark detection runs only when the gate is open **or** a hand was near the face within the last `hold_s` seconds (`InferenceScheduler`): a hand held still at the mouth, the key moment of a lighting action, changes almost no pixels.
+3. **Landmarks** (`landmarks.py`). MediaPipe Hand Landmarker (21 points per hand, up to 2 hands) and Face Landmarker (478 points), in VIDEO mode, on the CPU. Only a few face points are used: the lip centers and mouth corners (mouth center) and the cheek edges 234 and 454 (face width).
+4. **Features** (`features.py`): hand-to-mouth distance, section 4.1.
+5. **Flame detection** (`flame.py`): section 4.2.
+6. **Event state machine** (`event_fsm.py`): section 5.
+7. **Storage** (`storage.py`). Each event is written to a local SQLite database with its UTC and local time, confidence and a few numbers (see [PRIVACY.md](PRIVACY.md), section 2). Each run is a session with its start, end and a heartbeat every 30 s, so the observed hours are known even after a crash.
+8. **Analytics** (`analytics.py`). Counts per day or hour of day, observed hours and events per observed hour, CSV and charts (`smoking-counter analyze`).
+
+Measured cost on the development computer (CPU only, live phone stream, 640x480): motion gate about 1 ms, hand and face landmarks 19 to 26 ms, flame detection 0.5 to 1.4 ms per frame; the pipeline kept 15 FPS. With the gate, CPU use with a static scene was 71% lower than with landmark detection on every frame (12% versus 42%).
+
+### 3.2 Default parameters
+
+| Parameter | Default | Meaning |
+| --- | --- | --- |
+| `capture.target_fps` | 15 | Frames processed per second |
+| `motion_gate.method` | mog2 | Background model |
+| `motion_gate.motion_threshold` | 0.01 | Fraction of changed pixels that opens the gate |
+| `motion_gate.hold_s` | 1.0 | Seconds the gate (and inference near the face) stays on |
+| `features.hand_to_mouth_threshold` | 0.6 | "Hand at mouth" distance, face widths (log and overlay only) |
+| `features.smoothing_window` | 3 | Frames in the median of the distance |
+| `features.face_memory_s` | 0.5 | Seconds a hidden face is remembered |
+| `flame.min_blob_area` | 4 | Smallest flame blob, pixels |
+| `flame.max_blob_area` | 1500 | Largest flame blob, pixels |
+| `flame.core_value` | 245 | Brightness (V) of the white flame core |
+| `flame.min_peak_value` | 240 | Brightest pixel of a blob must reach this V |
+| `flame.min_color_fraction` | 0.2 | Share of flame-colored pixels in a blob |
+| `flame.min_fill_ratio` | 0.3 | Blob area / bounding box area |
+| `flame.roi_face_widths` | 1.0 | Half size of the search square around the mouth, face widths |
+| `events.max_hand_distance` | 1.0 | Hand-to-mouth distance that counts for an event, face widths |
+| `events.event_window_s` | 3.0 | Seconds between hand near the mouth and flame |
+| `events.min_flame_frames` | 3 | Flame frames needed (debouncing) |
+| `events.max_flame_gap_s` | 0.5 | Longest gap inside one flame, seconds |
+| `events.cooldown_s` | 60.0 | Seconds after an event during which nothing is counted |
+
+These are the values before calibration. Section 8 describes how they are tuned and will record any change.
 
 ## 4. Features
-Hand-to-mouth distance normalized by face size. Flame blob presence, area and brightness inside a hand/mouth region of interest.
+
+### 4.1 Hand-to-mouth distance
+
+For each hand, the reference points are the five fingertips and the palm center (mean of the wrist and the four finger bases). The distance is
+
+    d = min over hands and reference points of |point - mouth center| / face width
+
+so it does not depend on how far the participant sits from the camera. `d = 0` means a point is on the mouth; `d = 1` means one face width away.
+
+- **Smoothing.** The median of the last 3 valid values, dropping values older than 1 s, so one bad landmark frame does not change the result.
+- **Face memory.** A hand at the mouth can hide the face. If the face is missing but a hand is visible, the last face is reused for up to 0.5 s.
+- **Hysteresis (log and overlay only).** "Hand at mouth" starts at `d <= 0.6` and ends above `0.6 x 1.25`. This drives the `approach #N` log and the overlay, not the event rule.
+
+The event rule uses the smoothed distance with the looser `events.max_hand_distance` (1.0): the hand that holds the lighter sits below the cigarette tip, and live trials measured 0.13 to 0.73 face widths while lighting.
+
+### 4.2 Flame blob
+
+A lit lighter appears on camera as a small blob with an overexposed, almost white core and a yellow-orange rim.
+
+1. **Search region.** The smallest box that contains a square of plus or minus `flame.roi_face_widths` face widths around the mouth and the box of each hand within 1.5 face widths of the mouth (with a margin of 0.5 face widths). Without a face, the boxes around the visible hands are used. Lamps, screens and orange objects outside this region are ignored.
+2. **Candidate pixels.** In HSV, a pixel is a candidate if it is flame-colored (H 0 to 35, S at least 120, V at least 200 by default) or very bright (V at least 245, the white core).
+3. **Blob filters.** Connected groups of candidates are kept if their area is 4 to 1500 px, their brightest pixel reaches V 240, at least 20% of their pixels are flame-colored (rejects white glare on glasses, teeth or walls) and they fill at least 30% of their bounding box (rejects thin lines and edges).
+4. **Confidence.** The mean of three scores in [0, 1]: brightness (peak V from 240 to 255), color (color fraction, 1 at 0.6 or more) and compactness (fill ratio, 1 at 0.6 or more). The blob with the highest confidence is used.
 
 ## 5. Event State Machine
-States, transitions, time window, debouncing and cooldown. Guarantee that one lighting action yields exactly one event.
+
+The state machine (`LightingEventFSM`) turns the per-frame distance and flame values into events. It has no clock of its own: it uses only the frame timestamps, so the same frames always give the same events.
+
+| State | Meaning |
+| --- | --- |
+| `IDLE` | No recent hand near the mouth and no flame |
+| `HAND_NEAR` | The hand was near the mouth within the event window, no flame yet |
+| `CANDIDATE` | A flame is in progress but not confirmed (too short, or no hand near the mouth in the window) |
+| `COOLDOWN` | An event was just counted; all signals are ignored |
+
+Rules:
+
+- **Flame run.** Flame frames with gaps of at most `max_flame_gap_s` (0.5 s) form one run; a longer gap starts a new run. A run that ended with fewer than `min_flame_frames` (3) frames is dropped, so a single-frame spike never counts.
+- **Co-occurrence.** An event is confirmed on the first frame where the run has at least 3 frames and the hand was within `max_hand_distance` of the mouth within `event_window_s` (3 s) before, during or after the run (the hand may come back to the mouth just after the first flame).
+- **Cooldown.** After an event, nothing is counted for `cooldown_s` (60 s). Relighting the same cigarette therefore gives one event; two cigarettes lit less than 60 s apart give one event too (section 9).
+- **Event confidence.** The mean of the best flame confidence of the run, the run length (1 at twice the minimum frames) and the hand closeness (`1 - distance / max_hand_distance`).
+
+Each event also stores its duration, flame frames, best flame confidence, flame area and smallest hand distance, for later analysis.
+
+**Development trials.** During development the pipeline was tried live with the phone camera, in short scripted trials that are **not** the evaluation of section 6: 10 lighter flames at the mouth gave 10 flame detections and 10 events, one per flame; 10 drinking and hand-to-mouth actions without a flame gave 0 events; 5 minutes of normal use without lighting gave no flame; three lightings at 10 s, 30 s and 85 s gave 2 events (the relight at 30 s fell in the cooldown). These trials only show that the mechanism works in the development setting; the measured accuracy comes from sections 6 to 8.
 
 ## 6. Evaluation Protocol
 
@@ -153,7 +245,33 @@ The target is F1 >= 0.85 and at most 0.5 false positives per hour on the test sp
 Pending: the evaluation recordings (section 6.1) have not been collected yet. This section will give the calibration-split result, the chosen values, the single test-split result, the date and the exact commands and configuration hash used.
 
 ## 9. Limitations
-Camera placement, lighting, occlusion, non-flame light sources, electronic lighters, single-participant data.
+
+- **Single participant, single setting.** Thresholds are tuned and evaluated on recordings of one person at one desk. Results do not transfer to other people, cameras or rooms without new data.
+- **Camera view.** Lighting outside the view, with the back to the camera, or with the face turned far away is missed. Below about 60 px of face width, landmarks and the flame become unreliable.
+- **Occlusion.** A flame fully hidden by the hand is not seen. A hand covering the face for more than 0.5 s loses the face, and with it the distance.
+- **Lighting.** A strong backlight (window behind the participant) darkens the face and can hide the landmarks; very dim light raises sensor noise. Camera auto-exposure changes how bright the flame looks.
+- **Lighter type.** Electronic (arc or plasma) lighters have no flame and are not detected. Matches are detected like a lighter flame.
+- **Other flames and lights.** A candle, a lighter used for something else, or a bright orange reflection near the face while the hand is at the mouth can be counted. The flame check has no flicker (temporal) test.
+- **Cooldown.** Two cigarettes lit within `cooldown_s` (60 s) count as one; a relight more than 60 s later counts twice.
+- **Observation gaps.** Time when the program is not running, the phone is disconnected or the participant is away is not observed. Counts must be read together with the observed hours, never as a full-day total.
+- **Labels.** Ground truth is labeled by the participant from video, with the timing errors and judgment calls that implies; the matching tolerance (section 6.3) absorbs small timing errors only.
+- **Small evaluation set.** About 20 lighting actions give wide uncertainty: one detection more or less changes recall by 5 percentage points.
 
 ## 10. Reproducibility
-Configuration files, software versions and commands used to produce the reported results.
+
+Everything needed to reproduce a reported number is recorded with it:
+
+- **Code version.** The git commit of the repository, and the program version stored with every session (`app_version`).
+- **Configuration.** `configs/default.yaml` plus any override file. Every stored session and event, and every evaluation report, carries a 16-character hash of the full configuration (`config_hash`); the calibration report also gives the hash of its base configuration.
+- **Models.** `smoking-counter models download` fetches fixed versions of the MediaPipe models and verifies them with SHA-256 (`smoking_counter/models.py`); `smoking-counter models status` checks them.
+- **Software.** Python 3.11 or 3.12 with the dependencies in `pyproject.toml` (OpenCV, MediaPipe, NumPy, pandas, matplotlib, PyYAML). CI runs the test suite on Linux and Windows with both Python versions.
+- **Commands.** An evaluation is reproduced from the same recordings, labels and split with:
+
+  ```bash
+  smoking-counter evaluate --split calibration                                     # any time
+  python scripts/calibrate.py                                                      # writes reports/calibration/
+  smoking-counter evaluate --split test --local reports/calibration/selected.yaml  # once (section 6.4)
+  ```
+
+  The offline run reads every frame of the files in order and has no randomness, so the same inputs give the same predictions. Section 8.2 will list the exact commands, commit and configuration hash used.
+- **Data.** Recordings and labels are personal data and are not published (see [PRIVACY.md](PRIVACY.md)). Only aggregated numbers are reported, so results can be checked against the method but not rerun by others.

@@ -5,7 +5,7 @@
 
 A personal behavioral-measurement study. The tool counts how many times a person lights a cigarette while sitting in front of a computer, using a smartphone as the camera and computer vision on the video stream.
 
-> **Status:** early scaffold. No detection logic is implemented yet. See the [roadmap](#roadmap).
+> **Status:** the full pipeline works live (capture, motion gate, landmarks, flame detection, event counting, storage and analytics), with tools to evaluate and calibrate it on labeled recordings. The thresholds are not calibrated yet: that needs the evaluation recordings ([METHODOLOGY.md](docs/METHODOLOGY.md), section 8). See the [roadmap](#roadmap).
 
 ## Goal
 
@@ -37,8 +37,12 @@ flowchart LR
 | `features.py` | Hand-to-mouth proximity normalized by face size |
 | `flame.py` | Flame/lighter blob heuristic in HSV |
 | `event_fsm.py` | Turn per-frame signals into discrete events |
+| `pipeline.py` | Run the stages above on each frame (shared by `run` and `evaluate`) |
 | `storage.py` | Persist event records to SQLite |
 | `analytics.py` | Daily/hourly counts, CSV export, charts |
+| `overlay.py` | Optional debug window (display only) |
+| `evaluation.py` | Label formats, matching and metrics on labeled recordings |
+| `calibration.py` | Grid search of thresholds (`scripts/calibrate.py`) |
 | `config.py` / `cli.py` | YAML configuration and command-line interface |
 
 ## Hardware Requirements
@@ -51,8 +55,6 @@ flowchart LR
 See [docs/PHONE_CAMERA_SETUP.md](docs/PHONE_CAMERA_SETUP.md).
 
 ## Quick Start
-
-Capture, the motion gate and hand/face landmark detection work today. Event detection, storage and analytics are planned (see the [roadmap](#roadmap)).
 
 ```bash
 git clone https://github.com/PedroSouza347/smoking-event-counter.git
@@ -132,11 +134,10 @@ To choose thresholds on the calibration split, run `python scripts/calibrate.py`
 
 Privacy by design is a core requirement:
 
-- By default the system **never saves video or images**. It stores only event records: timestamp, confidence score and feature values.
-- Saving raw frames requires an explicit opt-in flag. It exists only to build an evaluation dataset. Frames go to `recordings/` and are never committed.
-- `data/` and `recordings/` are git-ignored. Personal data files and recordings must never be pushed to GitHub.
-
-See [docs/PRIVACY.md](docs/PRIVACY.md).
+- By default the system **never saves video or images**. It stores only session and event records: times, confidence scores and a few numbers per event.
+- Saving raw frames requires an explicit opt-in (two settings in `configs/local.yaml`). It exists only to build an evaluation dataset. Frames go to `recordings/` and are never committed.
+- `data/`, `recordings/` and `reports/` are git-ignored. Personal data files and recordings must never be pushed to GitHub.
+- All data stays on the computer, and [docs/PRIVACY.md](docs/PRIVACY.md) gives the commands to delete all of it.
 
 ## Disclaimer
 
