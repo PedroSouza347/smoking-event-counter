@@ -144,6 +144,7 @@ def test_killing_the_process_does_not_corrupt_the_database(tmp_path: Path) -> No
 
     with EventStore(path) as s:
         assert s.conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        s.close_interrupted_sessions(stale_after_s=0)  # it just died: not stale yet
         events = s.events()
         (session,) = s.sessions()
     assert len(events) > 0
@@ -191,3 +192,30 @@ def test_recorder_writes_video_when_opted_in(tmp_path: Path) -> None:
     cap = cv2.VideoCapture(str(rec.path))
     assert int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) == 10
     cap.release()
+
+
+def test_recent_open_session_is_not_closed(tmp_path: Path) -> None:
+    """A session another process is still recording must stay open."""
+    path = tmp_path / "events.sqlite3"
+    writer = EventStore(path).open()
+    sid = writer.start_session("phone", "h", time.time())
+    with EventStore(path) as other_writer:  # e.g. a second run started by mistake
+        assert other_writer.close_interrupted_sessions() == 0
+    with EventStore(path, close_stale=False) as reader:
+        (session,) = reader.sessions()
+        assert session.ended_utc is None
+    writer.end_session(sid, time.time(), 10)
+    writer.close()
+
+
+def test_reader_never_closes_sessions(tmp_path: Path) -> None:
+    path = tmp_path / "events.sqlite3"
+    s = EventStore(path).open()
+    s.start_session("phone", "h", T0)  # very old, never ended
+    s.conn.close()
+    with EventStore(path, close_stale=False) as reader:
+        (session,) = reader.sessions()
+    assert session.ended_utc is None
+    with EventStore(path) as writer:
+        (session,) = writer.sessions()
+    assert session.end_reason == "interrupted"

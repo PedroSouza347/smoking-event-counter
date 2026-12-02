@@ -383,7 +383,10 @@ def _validate(cfg: Config) -> None:
         cfg.storage.recordings_dir,
     )
     check(
-        cfg.storage.heartbeat_s > 0, "storage.heartbeat_s", "must be > 0", cfg.storage.heartbeat_s
+        0 < cfg.storage.heartbeat_s <= 60,
+        "storage.heartbeat_s",
+        "must be between 0 and 60 (sessions silent for 120 s are treated as interrupted)",
+        cfg.storage.heartbeat_s,
     )
 
     if errors:
