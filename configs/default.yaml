@@ -82,6 +82,15 @@ events:
   event_window_s: 3.0
   # Minimum time in seconds before another event can be counted.
   cooldown_s: 60.0
+  # Debouncing: flame frames needed before an event is counted, so a
+  # single-frame flame spike never counts.
+  min_flame_frames: 3
+  # Longest gap in seconds between flame frames of the same flame.
+  max_flame_gap_s: 0.5
+  # Hand-to-mouth distance (in face widths) that counts as "hand near the
+  # mouth" for an event. Looser than features.hand_to_mouth_threshold because
+  # the hand holding the lighter sits below the cigarette tip.
+  max_hand_distance: 1.0
 
 privacy:
   # When true, no frames or images are ever written to disk.

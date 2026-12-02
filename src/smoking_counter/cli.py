@@ -196,6 +196,7 @@ def cmd_models(args: argparse.Namespace, config: Config) -> int:
 def cmd_run(args: argparse.Namespace, config: Config) -> int:
     # Imported here so `--help` and config errors do not pay the OpenCV import cost.
     from smoking_counter.capture import FrameSource
+    from smoking_counter.event_fsm import FrameSignals, LightingEventFSM
     from smoking_counter.features import ProximityTracker
     from smoking_counter.flame import FlameDetector, flame_roi
     from smoking_counter.motion_gate import InferenceScheduler, MotionGate
@@ -223,7 +224,7 @@ def cmd_run(args: argparse.Namespace, config: Config) -> int:
             min_hand_confidence=lm.min_hand_confidence,
             min_face_confidence=lm.min_face_confidence,
         )
-    logger.info("Event detection is not implemented yet: reporting statistics only")
+    logger.info("Events are printed only: storage is not implemented yet (#11)")
     logger.info("Source: %s (target %.1f FPS, %dx%d)", source, cap.target_fps, *cap.resolution)
     if args.always_infer:
         logger.info("--always-infer: landmark detection runs on every frame")
@@ -249,6 +250,14 @@ def cmd_run(args: argparse.Namespace, config: Config) -> int:
         min_fill_ratio=fl.min_fill_ratio,
     )
     last_flame_ts: float | None = None
+    ev = config.events
+    fsm = LightingEventFSM(
+        event_window_s=ev.event_window_s,
+        cooldown_s=ev.cooldown_s,
+        min_flame_frames=ev.min_flame_frames,
+        max_flame_gap_s=ev.max_flame_gap_s,
+        max_hand_distance=ev.max_hand_distance,
+    )
     window = _StatsWindow()
     total = _StatsWindow()
     reconnects_seen = 0
@@ -302,9 +311,18 @@ def cmd_run(args: argparse.Namespace, config: Config) -> int:
                         hand_margin_face_widths=fl.hand_margin_face_widths,
                     )
                     flame = flame_detector.detect(frame.image, roi)
+                    event = fsm.update(
+                        FrameSignals(
+                            frame.timestamp,
+                            feature.smoothed,
+                            flame.present,
+                            flame.confidence,
+                        )
+                    )
                 else:
                     feature = None
                     flame = None
+                    event = None
                 if flame is not None and flame.present:
                     # A flame after at least FLAME_GAP_S without one is a new sighting.
                     if last_flame_ts is None or frame.timestamp - last_flame_ts > FLAME_GAP_S:
@@ -323,7 +341,18 @@ def cmd_run(args: argparse.Namespace, config: Config) -> int:
                         f"distance={feature.smoothed:.2f} face widths",
                         flush=True,
                     )
+                if event is not None:
+                    # The FSM is not reset on reconnect, so the cooldown survives it.
+                    clock = time.strftime("%H:%M:%S", time.localtime(frame.wall_time))
+                    print(
+                        f"EVENT #{fsm.events_emitted}: lighting at {clock} "
+                        f"confidence={event.confidence:.2f} "
+                        f"flame_frames={event.flame_frames} "
+                        f"hand_distance={event.min_hand_distance:.2f}",
+                        flush=True,
+                    )
                 for w in (window, total):
+                    w.events += int(event is not None)
                     w.add(result.is_open, result.motion_ratio, gate_ms, landmarks, by_hand)
                     w.add_feature(feature)
                     w.add_flame(flame)
@@ -362,6 +391,7 @@ class _StatsWindow:
         self.approaches = 0
         self.flame_frames = 0
         self.flame_sightings = 0
+        self.events = 0
         self.flame_ms: list[float] = []
         self.flame_areas: list[int] = []
         self.flame_conf = 0.0
@@ -441,6 +471,7 @@ class _StatsWindow:
             parts += [
                 f"flame={100 * self.flame_frames / n:.0f}%",
                 f"flames={self.flame_sightings}",
+                f"events={self.events}",
             ]
             if self.flame_ms:
                 parts.append(f"flame_ms={statistics.mean(self.flame_ms):.2f}")
