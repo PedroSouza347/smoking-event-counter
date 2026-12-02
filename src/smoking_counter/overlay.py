@@ -16,6 +16,7 @@ overlay only ever lives in memory and in the window.
 
 from __future__ import annotations
 
+import threading
 from dataclasses import dataclass
 
 import cv2
@@ -169,30 +170,93 @@ class OverlayWindow:
 
     The window is created on the first :meth:`show`, so constructing this
     object opens nothing. Images are only displayed, never saved.
+
+    With ``threaded=True`` (the default) the window lives in its own thread:
+    :meth:`show` only hands over the newest frame and returns at once, so the
+    detection loop does not wait for ``imshow``/``waitKey`` (about 10 ms per
+    frame on Windows). Frames arriving faster than the window can show them
+    are skipped. With ``threaded=False`` everything runs in the caller's
+    thread (used in tests).
     """
 
-    def __init__(self, name: str = WINDOW_NAME) -> None:
+    default_threaded = True
+
+    def __init__(self, name: str = WINDOW_NAME, threaded: bool | None = None) -> None:
         self.name = name
+        self.threaded = self.default_threaded if threaded is None else threaded
         self._opened = False
+        self._closed_by_user = False
+        self._frame: np.ndarray | None = None
+        self._cond = threading.Condition()
+        self._stop = False
+        self._thread: threading.Thread | None = None
+        self.frames_shown = 0
 
     @property
     def opened(self) -> bool:
         return self._opened
 
     def show(self, image: np.ndarray) -> bool:
-        """Display ``image``. Returns False when the user asked to close the window."""
+        """Display ``image``. Returns False once the user asked to close the window."""
+        if self._closed_by_user:
+            return False
+        if not self.threaded:
+            return self._display(image)
+        with self._cond:
+            self._frame = image
+            self._cond.notify()
+        if self._thread is None:
+            self._thread = threading.Thread(target=self._loop, name="overlay", daemon=True)
+            self._thread.start()
+        return not self._closed_by_user
+
+    def _display(self, image: np.ndarray) -> bool:
         if not self._opened:
             cv2.namedWindow(self.name, cv2.WINDOW_AUTOSIZE)
             self._opened = True
         cv2.imshow(self.name, image)
+        self.frames_shown += 1
         key = cv2.waitKey(1) & 0xFF
-        if key in (ord("q"), ord("Q"), 27):  # q or Esc
-            return False
-        # The close button (X) makes the window invisible.
-        return cv2.getWindowProperty(self.name, cv2.WND_PROP_VISIBLE) >= 1
+        # q or Esc, or the close button (X), which makes the window invisible.
+        if key in (ord("q"), ord("Q"), 27) or (
+            cv2.getWindowProperty(self.name, cv2.WND_PROP_VISIBLE) < 1
+        ):
+            self._closed_by_user = True
+        return not self._closed_by_user
 
-    def close(self) -> None:
+    def _loop(self) -> None:
+        """GUI thread: every window call happens here."""
+        while True:
+            with self._cond:
+                while self._frame is None and not self._stop:
+                    self._cond.wait(timeout=0.05)
+                    if self._frame is None and self._opened and not self._stop:
+                        break  # no new frame: still pump window events below
+                if self._stop:
+                    break
+                frame, self._frame = self._frame, None
+            if frame is not None:
+                if not self._display(frame):
+                    break
+            elif self._opened:
+                key = cv2.waitKey(1) & 0xFF
+                if key in (ord("q"), ord("Q"), 27):
+                    self._closed_by_user = True
+                    break
+        self._destroy()
+
+    def _destroy(self) -> None:
         if self._opened:
             cv2.destroyWindow(self.name)
-            cv2.waitKey(1)  # let the GUI thread process the close
+            cv2.waitKey(1)  # let the GUI process the close
             self._opened = False
+
+    def close(self) -> None:
+        if self._thread is not None:
+            with self._cond:
+                self._stop = True
+                self._cond.notify()
+            self._thread.join(timeout=2.0)
+            self._thread = None
+        else:
+            self._destroy()

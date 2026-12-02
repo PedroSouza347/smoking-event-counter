@@ -4,6 +4,7 @@ GUI functions are replaced by fakes."""
 from __future__ import annotations
 
 import inspect
+import time
 from pathlib import Path
 
 import cv2
@@ -54,6 +55,8 @@ def _forbidden(*args, **kwargs):
 @pytest.fixture(autouse=True)
 def _in_tmp_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.chdir(tmp_path)
+    # Deterministic: show frames in the caller's thread unless a test asks otherwise.
+    monkeypatch.setattr(OverlayWindow, "default_threaded", False)
 
 
 def _info(**overrides) -> OverlayInfo:
@@ -163,6 +166,48 @@ def test_window_closes_on_q_or_escape(monkeypatch: pytest.MonkeyPatch, key: int)
 def test_window_closes_on_close_button(monkeypatch: pytest.MonkeyPatch) -> None:
     FakeGui(visible=0.0).install(monkeypatch)
     assert not OverlayWindow().show(np.zeros((48, 64, 3), np.uint8))
+
+
+def _wait_for(condition, timeout: float = 3.0) -> bool:
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if condition():
+            return True
+        time.sleep(0.01)
+    return condition()
+
+
+def test_threaded_window_does_not_block(monkeypatch: pytest.MonkeyPatch) -> None:
+    gui = FakeGui().install(monkeypatch)
+    window = OverlayWindow(threaded=True)
+    frame = np.zeros((48, 64, 3), np.uint8)
+    assert window.show(frame)  # returns at once, the GUI thread displays it
+    assert _wait_for(lambda: gui.shown >= 1)
+    assert window.opened
+    window.close()
+    assert gui.destroyed == [window.name] and not window.opened
+
+
+def test_threaded_window_reports_q(monkeypatch: pytest.MonkeyPatch) -> None:
+    FakeGui(keys=[ord("q")]).install(monkeypatch)
+    window = OverlayWindow(threaded=True)
+    frame = np.zeros((48, 64, 3), np.uint8)
+    window.show(frame)
+    assert _wait_for(lambda: not window.show(frame))
+    window.close()
+
+
+def test_threaded_window_keeps_only_the_newest_frame(monkeypatch: pytest.MonkeyPatch) -> None:
+    gui = FakeGui().install(monkeypatch)
+    shown: list[int] = []
+    monkeypatch.setattr(cv2, "imshow", lambda name, img: shown.append(int(img[0, 0, 0])))
+    window = OverlayWindow(threaded=True)
+    for i in range(50):  # much faster than the window
+        window.show(np.full((4, 4, 3), i, np.uint8))
+    assert _wait_for(lambda: shown and shown[-1] == 49)
+    window.close()
+    assert shown == sorted(shown)  # never an older frame after a newer one
+    assert gui.created
 
 
 # ---------------------------------------------------------------------- CLI
