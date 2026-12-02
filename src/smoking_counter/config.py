@@ -50,6 +50,14 @@ class MotionGateConfig:
 
 
 @dataclass(frozen=True)
+class LandmarksConfig:
+    model_dir: str = "models"
+    max_hands: int = 2
+    min_hand_confidence: float = 0.5
+    min_face_confidence: float = 0.5
+
+
+@dataclass(frozen=True)
 class FeaturesConfig:
     hand_to_mouth_threshold: float = 0.6
 
@@ -93,6 +101,7 @@ class StorageConfig:
 class Config:
     capture: CaptureConfig = field(default_factory=CaptureConfig)
     motion_gate: MotionGateConfig = field(default_factory=MotionGateConfig)
+    landmarks: LandmarksConfig = field(default_factory=LandmarksConfig)
     features: FeaturesConfig = field(default_factory=FeaturesConfig)
     flame: FlameConfig = field(default_factory=FlameConfig)
     events: EventsConfig = field(default_factory=EventsConfig)
@@ -265,6 +274,13 @@ def _validate(cfg: Config) -> None:
         m.motion_threshold,
     )
     check(m.hold_s >= 0, "motion_gate.hold_s", "must be >= 0", m.hold_s)
+
+    lm = cfg.landmarks
+    check(bool(lm.model_dir.strip()), "landmarks.model_dir", "must not be empty", lm.model_dir)
+    check(1 <= lm.max_hands <= 4, "landmarks.max_hands", "must be between 1 and 4", lm.max_hands)
+    for key in ("min_hand_confidence", "min_face_confidence"):
+        value = getattr(lm, key)
+        check(0 <= value <= 1, f"landmarks.{key}", "must be between 0 and 1", value)
 
     check(
         cfg.features.hand_to_mouth_threshold > 0,
