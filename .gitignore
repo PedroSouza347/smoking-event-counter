@@ -34,6 +34,9 @@ data/*
 !data/.gitkeep
 recordings/*
 !recordings/.gitkeep
+models/
+*.task
+*.tflite
 *.sqlite
 *.sqlite3
 *.db

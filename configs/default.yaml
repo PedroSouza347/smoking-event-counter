@@ -33,6 +33,16 @@ motion_gate:
   # gesture do not interrupt inference.
   hold_s: 1.0
 
+landmarks:
+  # Folder with the MediaPipe model files (git-ignored).
+  # Download them with: smoking-counter models download
+  model_dir: "models"
+  # Maximum number of hands to detect.
+  max_hands: 2
+  # Minimum confidence (0..1) to detect and keep tracking a hand / the face.
+  min_hand_confidence: 0.5
+  min_face_confidence: 0.5
+
 features:
   # Hand-to-mouth distance threshold, normalized by face width.
   hand_to_mouth_threshold: 0.6
