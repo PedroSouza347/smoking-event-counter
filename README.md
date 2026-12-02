@@ -50,20 +50,37 @@ flowchart LR
 
 See [docs/PHONE_CAMERA_SETUP.md](docs/PHONE_CAMERA_SETUP.md).
 
-## Quick Start (planned)
+## Quick Start
 
-The commands below describe the intended interface. They do not work yet.
+Capture and configuration work today. Detection, storage and analytics are planned (see the [roadmap](#roadmap)).
 
 ```bash
 git clone https://github.com/PedroSouza347/smoking-event-counter.git
 cd smoking-event-counter
-python -m venv .venv && source .venv/bin/activate
-pip install -e ".[dev]"
-
-# Set capture.stream_url in configs/default.yaml, then:
-smoking-counter run --config configs/default.yaml
-smoking-counter analyze --by day --export data/events.csv
+python -m venv .venv
+source .venv/bin/activate        # Windows: .venv\Scripts\Activate.ps1
+pip install -e ".[dev]"          # run after activating the virtual environment
 ```
+
+Put your phone's stream URL in `configs/local.yaml`. The file is git-ignored and merged on top of `configs/default.yaml` automatically:
+
+```yaml
+capture:
+  stream_url: "http://<phone-ip>:4747/video"
+```
+
+Then:
+
+```bash
+smoking-counter run                    # reads the stream and prints capture statistics; Ctrl+C to stop
+smoking-counter run --seconds 60       # stop after 60 s
+smoking-counter run --source clip.mp4  # use a local video file instead
+smoking-counter --help
+```
+
+Planned commands: `smoking-counter analyze` (#12) and `smoking-counter evaluate` (#14).
+
+The free DroidCam app serves one client at a time. Close the DroidCam Windows client before running `smoking-counter`.
 
 ## Privacy
 

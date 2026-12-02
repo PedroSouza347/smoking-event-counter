@@ -27,7 +27,16 @@ Recommended position: in front of the user, at face height, with the face and bo
 Keeping the phone charging, disabling screen sleep and battery optimization, using a static IP or DHCP reservation.
 
 ## 8. Configuration
-How to set `capture.stream_url` in `configs/default.yaml` or a local override file.
+Create `configs/local.yaml` (git-ignored) with your stream URL. It is merged on top of `configs/default.yaml` automatically:
+
+```yaml
+capture:
+  stream_url: "http://<phone-ip>:4747/video"
+```
+
+Check the stream with `smoking-counter run --seconds 30`. It prints FPS, dropped frames and reconnects. No frames are saved.
 
 ## 9. Troubleshooting
 Common problems: wrong IP, firewall, high latency, low frame rate, stream drops.
+
+- **"Cannot open stream" while the phone is reachable:** the free DroidCam app accepts one client at a time. If the DroidCam Windows client is connected, opening `http://<phone-ip>:4747/` in a browser shows "DroidCam busy". Stop or close the Windows client.
