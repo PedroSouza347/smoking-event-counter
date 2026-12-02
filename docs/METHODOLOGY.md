@@ -124,7 +124,33 @@ The split is by **session**, never inside a session, because frames of the same 
 Matching and metrics are pure functions (`smoking_counter.evaluation.match_session`, `Metrics`) tested against hand-computed values.
 
 ## 8. Threshold Calibration
-Procedure and results. See issue #15.
+
+### 8.1 Procedure
+
+Thresholds are chosen on the **calibration split only** with a grid search, `scripts/calibrate.py` (code in `smoking_counter.calibration`):
+
+```bash
+python scripts/calibrate.py                                   # grid: configs/calibration_grid.yaml, cap 0.5 FP/h
+python scripts/calibrate.py --grid my_grid.yaml --fp-cap 0.5
+```
+
+1. **Searched values.** `configs/calibration_grid.yaml` lists the values tried for flame color (HSV ranges), blob area limits, `events.max_hand_distance`, `events.event_window_s`, `events.min_flame_frames` and `events.cooldown_s`; every combination is a trial (1,458 with the default grid). Each list contains the current default. `features.hand_to_mouth_threshold` is not searched: it only drives the "approach" log and the debug overlay; the hand distance that decides an event is `events.max_hand_distance`.
+2. **Two stages.** Each calibration recording is read once: motion gate, landmarks and hand-to-mouth distance run with the base configuration, and the flame detector runs for every flame setting of the grid. Only per-frame numbers are kept (cached in `reports/calibration/cache/`, git-ignored). Each trial then replays these numbers through the event state machine, which takes seconds. A test checks that the replay gives exactly the events of a full pipeline run for every setting.
+3. **Selection.** The trial with the highest F1 among those with at most 0.5 false positives per hour; ties go to fewer false positives per hour, then higher recall, then fewer changes from the current configuration (so the current values stay when the data cannot tell settings apart), then the earlier grid entry. If no trial meets the cap, the trial with the fewest false positives per hour is chosen and the report says the cap was not met.
+4. **Outputs** in `reports/calibration/` (git-ignored, aggregated numbers only): `calibration.md` (summary and top trials), `trials.csv` (every trial) and `selected.yaml` (the chosen values as an override file).
+5. **Final test, once** (section 6.4), with the base configuration plus the chosen values:
+
+   ```bash
+   smoking-counter evaluate --split test --local reports/calibration/selected.yaml
+   ```
+
+6. **Adopt the values.** Copy the chosen values into `configs/default.yaml` and record the results below.
+
+The target is F1 >= 0.85 and at most 0.5 false positives per hour on the test split. If it is not reached, the shortfall is reported here with an analysis of the errors (false positives by labeled action, missed lightings and their notes).
+
+### 8.2 Results
+
+Pending: the evaluation recordings (section 6.1) have not been collected yet. This section will give the calibration-split result, the chosen values, the single test-split result, the date and the exact commands and configuration hash used.
 
 ## 9. Limitations
 Camera placement, lighting, occlusion, non-flame light sources, electronic lighters, single-participant data.
