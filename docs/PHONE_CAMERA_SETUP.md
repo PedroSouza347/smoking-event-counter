@@ -96,7 +96,8 @@ Reference result from a phone on home Wi-Fi with DroidCam: about 30 FPS from the
 
 ## 6. Camera Placement
 
-- **Position:** in front of you, roughly at face height, 60–120 cm away. A small tripod or phone stand behind the monitor works well.
+- **Position:** in front of you, roughly at face height, about 50–70 cm away. A small tripod or phone stand behind the monitor works well.
+- **Face size:** at 640x480 your face should be **at least about 60 px wide** in the image; 80–100 px is ideal. `smoking-counter run` prints the median face width as `face_w`. The face detector does not find faces narrower than about 55 px, so a face that is lost at that size is only found again when you come closer. With a typical phone camera this means sitting no farther than about 75 cm.
 - **Framing:** your **face and both hands** must stay in view while you sit and move normally. Leave room above the shoulders: hands move up to the mouth.
 - **Orientation:** landscape is usually best for a seated person.
 - **Light:** light your face from the front or side. Avoid a window or bright lamp **behind you** (backlight): the face becomes dark and hand and face landmarks are missed.
@@ -148,4 +149,5 @@ Check the stream with `smoking-counter run --seconds 30`. It prints FPS, dropped
 | `fps` well below 15 | Low light, weak Wi-Fi, or high phone resolution | Add light, move closer to the router, set the phone to 640x480 |
 | `reconnects` keeps increasing | Phone screen locks, battery optimization, or unstable Wi-Fi | See [Power and Network Stability](#7-power-and-network-stability) |
 | Video freezes on the phone after a while | Phone overheating | Remove the case, keep it out of direct sun, lower the resolution |
+| `face` well below 100%, or `face_w` below 60px | Camera too far away | Move the camera closer (about 50–70 cm) so your face is at least 60 px wide |
 | Guest or office network | Client isolation between devices | Use a home network or a phone hotspot with the computer connected to it |

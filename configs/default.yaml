@@ -44,8 +44,16 @@ landmarks:
   min_face_confidence: 0.5
 
 features:
-  # Hand-to-mouth distance threshold, normalized by face width.
+  # Hand-to-mouth distance threshold, in face widths: a fingertip or the palm
+  # center within this distance of the mouth counts as "hand at the mouth".
   hand_to_mouth_threshold: 0.6
+  # Number of recent frames in the median that smooths the distance.
+  smoothing_window: 3
+  # The hand leaves "at the mouth" only above threshold * hysteresis, so values
+  # hovering around the threshold do not count as repeated approaches.
+  hysteresis: 1.25
+  # Seconds the last seen face is reused when a hand hides it.
+  face_memory_s: 0.5
 
 flame:
   # HSV ranges for flame-colored pixels (OpenCV scale: H 0-179, S/V 0-255).

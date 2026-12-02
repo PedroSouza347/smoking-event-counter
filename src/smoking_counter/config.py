@@ -60,6 +60,9 @@ class LandmarksConfig:
 @dataclass(frozen=True)
 class FeaturesConfig:
     hand_to_mouth_threshold: float = 0.6
+    smoothing_window: int = 3
+    hysteresis: float = 1.25
+    face_memory_s: float = 0.5
 
 
 @dataclass(frozen=True)
@@ -288,6 +291,15 @@ def _validate(cfg: Config) -> None:
         "must be > 0",
         cfg.features.hand_to_mouth_threshold,
     )
+    fe = cfg.features
+    check(
+        1 <= fe.smoothing_window <= 30,
+        "features.smoothing_window",
+        "must be between 1 and 30",
+        fe.smoothing_window,
+    )
+    check(fe.hysteresis >= 1, "features.hysteresis", "must be >= 1", fe.hysteresis)
+    check(fe.face_memory_s >= 0, "features.face_memory_s", "must be >= 0", fe.face_memory_s)
 
     f = cfg.flame
     check(len(f.hsv_ranges) > 0, "flame.hsv_ranges", "must contain at least one range", [])
