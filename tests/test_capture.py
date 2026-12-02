@@ -15,7 +15,7 @@ import cv2
 import numpy as np
 import pytest
 
-from smoking_counter.capture import FrameSource, is_stream_url
+from smoking_counter.capture import FrameSource, default_capture_factory, is_stream_url
 
 
 class FakeStream:
@@ -215,3 +215,63 @@ def test_live_read_times_out_without_frames() -> None:
     assert frame is None
     assert elapsed < 1.0
     assert not src.stats.connected
+
+
+def test_measured_fps_recovers_right_after_reconnect() -> None:
+    # The first stream stops after 20 frames; reconnecting takes ~0.5 s.
+    first = FakeStream(fps=100.0, fail_after=20)
+    factory = FakeFactory([first, None], default_fps=100.0)
+    with FrameSource(
+        "fake://cam",
+        target_fps=20,
+        resolution=None,
+        reconnect_interval_s=0.25,
+        capture_factory=factory,
+    ) as src:
+        deadline = time.monotonic() + 5.0
+        while src.stats.reconnects == 0 and time.monotonic() < deadline:
+            src.read(timeout=0.2)
+        assert src.stats.reconnects == 1
+        _collect(src, 0.6)
+        fps = src.stats.measured_fps
+
+    # Without resetting the window after the outage this would be far below 20.
+    assert fps >= 16
+
+
+def test_failed_open_time_counts_toward_reconnect_interval() -> None:
+    class SlowFailingFactory:
+        def __init__(self) -> None:
+            self.attempts: list[float] = []
+
+        def __call__(self, source: str) -> FakeStream:
+            self.attempts.append(time.monotonic())
+            time.sleep(0.3)  # a slow, failing open
+            s = FakeStream()
+            s.opened = False
+            return s
+
+    factory = SlowFailingFactory()
+    src = FrameSource(
+        "fake://cam", reconnect_interval_s=0.5, stall_timeout_s=1.0, capture_factory=factory
+    )
+    src.start()
+    time.sleep(1.8)
+    src.stop()
+
+    gaps = np.diff(factory.attempts)
+    # Attempts start every 0.5 s, not every 0.3 + 0.5 = 0.8 s.
+    assert len(gaps) >= 2
+    assert np.all(gaps < 0.7)
+
+
+def test_unreachable_stream_open_respects_timeout() -> None:
+    # 10.255.255.1 is not routable: without an open timeout this blocks
+    # for tens of seconds, which is exactly what made reconnection slow.
+    factory = default_capture_factory(stall_timeout_s=1.0)
+    start = time.monotonic()
+    cap = factory("http://10.255.255.1:4747/video")
+    elapsed = time.monotonic() - start
+    cap.release()
+
+    assert elapsed < 4.0

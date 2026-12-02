@@ -109,11 +109,9 @@ def default_capture_factory(stall_timeout_s: float) -> CaptureFactory:
             cv2.CAP_PROP_READ_TIMEOUT_MSEC,
             timeout_ms,
         ]
-        cap = cv2.VideoCapture(source, cv2.CAP_FFMPEG, params)
-        if not cap.isOpened():
-            # Some OpenCV builds lack FFmpeg; fall back to automatic backend.
-            cap = cv2.VideoCapture(source)
-        return cap
+        # Only the FFmpeg backend honors these timeouts. Do not fall back to
+        # other backends: they can block for 10+ s while the network is down.
+        return cv2.VideoCapture(source, cv2.CAP_FFMPEG, params)
 
     return factory
 
@@ -322,17 +320,19 @@ class FrameSource:
         ever_connected = False
         while not self._stop.is_set():
             if self._cap is None:
+                attempt_start = self._clock()
                 if not self._open_live():
-                    logger.warning(
-                        "Cannot open stream %s; retrying in %.1f s",
-                        self.source,
-                        self.reconnect_interval_s,
-                    )
-                    self._stop.wait(self.reconnect_interval_s)
+                    # Attempts start every reconnect_interval_s; time spent
+                    # inside a failed open counts toward that interval.
+                    wait = max(0.0, self.reconnect_interval_s - (self._clock() - attempt_start))
+                    logger.warning("Cannot open stream %s; retrying in %.1f s", self.source, wait)
+                    self._stop.wait(wait)
                     continue
                 with self._lock:
                     self._connected = True
                     self._last_frame_time = self._clock()
+                    # Do not let the outage drag down the measured FPS.
+                    self._emit_times.clear()
                     if ever_connected:
                         self._reconnects += 1
                         logger.info("Stream reconnected (%d reconnects)", self._reconnects)
