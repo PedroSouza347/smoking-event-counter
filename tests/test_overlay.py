@@ -4,6 +4,7 @@ GUI functions are replaced by fakes."""
 from __future__ import annotations
 
 import inspect
+import threading
 import time
 from pathlib import Path
 
@@ -57,6 +58,14 @@ def _in_tmp_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.chdir(tmp_path)
     # Deterministic: show frames in the caller's thread unless a test asks otherwise.
     monkeypatch.setattr(OverlayWindow, "default_threaded", False)
+
+
+@pytest.fixture(autouse=True)
+def _no_leaked_gui_thread():
+    """Every test must stop the GUI threads it started, before the fake GUI is removed."""
+    yield
+    leaked = [t for t in threading.enumerate() if t.name == "overlay" and t.is_alive()]
+    assert not leaked, f"overlay threads still running: {leaked}"
 
 
 def _info(**overrides) -> OverlayInfo:

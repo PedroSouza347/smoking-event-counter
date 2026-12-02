@@ -251,12 +251,16 @@ class OverlayWindow:
             cv2.waitKey(1)  # let the GUI process the close
             self._opened = False
 
-    def close(self) -> None:
-        if self._thread is not None:
+    def close(self, timeout: float = 5.0) -> None:
+        """Close the window and wait for the GUI thread to finish."""
+        thread = self._thread
+        if thread is not None:
             with self._cond:
                 self._stop = True
-                self._cond.notify()
-            self._thread.join(timeout=2.0)
+                self._cond.notify_all()
+            thread.join(timeout=timeout)
+            if thread.is_alive():
+                raise RuntimeError(f"overlay window thread did not stop within {timeout} s")
             self._thread = None
         else:
             self._destroy()
