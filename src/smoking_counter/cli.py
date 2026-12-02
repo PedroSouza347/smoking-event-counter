@@ -2,12 +2,12 @@
 
 Subcommands:
 
-* ``run``: read the phone stream, apply the motion gate and run hand/face
-  landmark detection on frames with motion. Event detection is not
-  implemented yet, so it reports statistics only.
+* ``run``: read the phone stream, detect lighting events and save them.
+* ``events``: list saved sessions and events.
+* ``analyze``: daily/hourly counts, CSV export and charts from stored events.
+* ``evaluate``: run the pipeline offline on labeled recordings and report
+  precision, recall, F1 and false positives per hour.
 * ``models``: download or check the MediaPipe model files.
-* ``analyze``: reports and charts from stored events (issue #12, not yet).
-* ``evaluate``: offline evaluation against labeled recordings (issue #14, not yet).
 
 Global options (accepted before or after the subcommand):
 
@@ -16,8 +16,7 @@ Global options (accepted before or after the subcommand):
 * ``--local PATH``: explicit override file instead of the automatic one.
 * ``--log-level LEVEL``: DEBUG, INFO, WARNING or ERROR.
 
-Exit codes: 0 success, 1 runtime error, 2 invalid usage or configuration,
-3 subcommand not implemented yet.
+Exit codes: 0 success, 1 runtime error, 2 invalid usage, configuration or input files.
 """
 
 from __future__ import annotations
@@ -28,7 +27,7 @@ import logging
 import statistics
 import sys
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import date
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -43,6 +42,7 @@ if TYPE_CHECKING:
     from smoking_counter.features import ProximityFeature
     from smoking_counter.flame import FlameResult
     from smoking_counter.landmarks import FrameLandmarks
+    from smoking_counter.pipeline import Detector
     from smoking_counter.storage import EventStore, FrameRecorder
 
 logger = logging.getLogger("smoking_counter")
@@ -53,7 +53,6 @@ LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR")
 EXIT_OK = 0
 EXIT_ERROR = 1
 EXIT_USAGE = 2
-EXIT_NOT_IMPLEMENTED = 3
 
 FLAME_GAP_S = 1.0
 """A flame seen after this many seconds without one is reported as a new sighting."""
@@ -191,9 +190,41 @@ def build_parser() -> argparse.ArgumentParser:
     evaluate = sub.add_parser(
         "evaluate",
         parents=[common],
-        help="evaluate against labeled recordings (not implemented yet)",
+        help="precision, recall, F1 and false positives per hour on labeled recordings",
+        description="Run the detection pipeline offline on labeled recordings and compare "
+        "the predicted events with the labels (docs/METHODOLOGY.md sections 6 and 7). "
+        "Results are written as JSON and Markdown to --output.",
     )
-    evaluate.set_defaults(handler=_not_implemented("evaluate", 14))
+    evaluate.add_argument(
+        "--recordings",
+        type=Path,
+        help="folder with the session videos (default: storage.recordings_dir)",
+    )
+    evaluate.add_argument(
+        "--labels", type=Path, help="label CSV (default: labels.csv in the recordings folder)"
+    )
+    evaluate.add_argument(
+        "--splits",
+        type=Path,
+        help="split CSV (default: splits.csv in the recordings folder, if it exists)",
+    )
+    evaluate.add_argument(
+        "--split",
+        choices=("calibration", "test", "all"),
+        help="sessions to evaluate (default: calibration with a split file, otherwise all)",
+    )
+    evaluate.add_argument(
+        "--output",
+        type=Path,
+        default=Path("reports/evaluation"),
+        help="folder for the reports (default: reports/evaluation)",
+    )
+    evaluate.add_argument(
+        "--allow-retest",
+        action="store_true",
+        help="evaluate the test split again; the report then says it is no longer unbiased",
+    )
+    evaluate.set_defaults(handler=cmd_evaluate)
     return parser
 
 
@@ -292,6 +323,122 @@ def cmd_analyze(args: argparse.Namespace, config: Config) -> int:
     return EXIT_OK
 
 
+# ----------------------------------------------------------------------- evaluate
+
+TEST_MARKER = ".test_split_evaluated.json"
+"""Written next to the split file once the test split has been evaluated."""
+
+
+def cmd_evaluate(args: argparse.Namespace, config: Config) -> int:
+    from smoking_counter import evaluation as ev
+    from smoking_counter.models import ModelError
+
+    recordings_dir = args.recordings or Path(config.storage.recordings_dir)
+    labels_path = args.labels or recordings_dir / "labels.csv"
+    splits_path = args.splits or recordings_dir / "splits.csv"
+    try:
+        recordings = ev.find_recordings(recordings_dir)
+        labels = ev.load_labels(labels_path)
+        splits = ev.load_splits(splits_path) if args.splits or splits_path.is_file() else None
+    except (ev.LabelError, OSError) as exc:
+        print(f"smoking-counter evaluate: {exc}", file=sys.stderr)
+        return EXIT_USAGE
+
+    problems = [
+        f"labels name session {s}, but there is no video for it in {recordings_dir}"
+        for s in sorted({lb.session_id for lb in labels} - recordings.keys())
+    ]
+    split = args.split or ("calibration" if splits is not None else "all")
+    if split != "all":
+        if splits is None:
+            problems.append(f"--split {split} needs a split file ({splits_path} not found)")
+        else:
+            problems += [
+                f"session {s} is not in {splits_path}" for s in sorted(recordings.keys() - splits)
+            ]
+    if problems:
+        for p in problems:
+            print(f"smoking-counter evaluate: {p}", file=sys.stderr)
+        return EXIT_USAGE
+
+    selected = {
+        s: p for s, p in recordings.items() if split == "all" or (splits or {}).get(s) == split
+    }
+    if not selected:
+        print(f"smoking-counter evaluate: no recordings in the {split} split", file=sys.stderr)
+        return EXIT_USAGE
+
+    notes: list[str] = []
+    marker = splits_path.parent / TEST_MARKER
+    if split == "test":
+        if marker.exists() and not args.allow_retest:
+            first = json.loads(marker.read_text(encoding="utf-8")).get("first_utc", "?")
+            print(
+                f"smoking-counter evaluate: the test split was already evaluated ({first}). "
+                "It must be used only once (docs/METHODOLOGY.md 6.4). "
+                "Use --allow-retest to run it again; the report will say so.",
+                file=sys.stderr,
+            )
+            return EXIT_USAGE
+        if marker.exists():
+            notes.append(
+                "the test split was evaluated before: this result is not an unbiased estimate"
+            )
+        else:
+            notes.append("first and only evaluation of the test split")
+
+    try:
+        factory = _detector_factory(config)
+    except ModelError as exc:
+        print(f"smoking-counter: {exc}", file=sys.stderr)
+        return EXIT_USAGE
+
+    predictions: list[ev.Prediction] = []
+    durations: dict[str, float] = {}
+    for i, (session, path) in enumerate(sorted(selected.items()), start=1):
+        print(f"[{i}/{len(selected)}] {path.name} ...", flush=True)
+        try:
+            result = ev.run_recording(path, config, factory, session)
+        except FileNotFoundError as exc:
+            print(f"smoking-counter evaluate: {exc}", file=sys.stderr)
+            return EXIT_ERROR
+        predictions += result.predictions
+        durations[session] = result.duration_s
+        print(
+            f"      {result.duration_s / 60:.1f} min, {len(result.predictions)} events", flush=True
+        )
+
+    cfg_hash = config_hash(config)
+    report = ev.evaluate_predictions(
+        predictions,
+        [lb for lb in labels if lb.session_id in selected],
+        durations,
+        splits,
+        split,
+        cfg_hash,
+        notes,
+    )
+    stem = f"evaluation_{split}_{time.strftime('%Y%m%d-%H%M%S')}"
+    json_path, md_path = report.write(args.output, stem)
+    ev.write_predictions(predictions, args.output / f"{stem}_predictions.csv")
+    if split == "test":
+        _mark_test_split(marker, cfg_hash, report.created_utc)
+
+    print()
+    print(report.to_markdown())
+    print(f"Reports written to {json_path} and {md_path}")
+    return EXIT_OK
+
+
+def _mark_test_split(marker: Path, cfg_hash: str, created_utc: str) -> None:
+    data = {"first_utc": created_utc, "runs": []}
+    if marker.exists():
+        data = json.loads(marker.read_text(encoding="utf-8"))
+    data["runs"].append({"utc": created_utc, "config_hash": cfg_hash})
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+
 # ------------------------------------------------------------------------- models
 
 
@@ -324,65 +471,26 @@ def cmd_models(args: argparse.Namespace, config: Config) -> int:
 def cmd_run(args: argparse.Namespace, config: Config) -> int:
     # Imported here so `--help` and config errors do not pay the OpenCV import cost.
     from smoking_counter.capture import FrameSource
-    from smoking_counter.event_fsm import FrameSignals, LightingEventFSM
-    from smoking_counter.features import ProximityTracker
-    from smoking_counter.flame import FlameDetector, flame_roi
-    from smoking_counter.motion_gate import InferenceScheduler, MotionGate
+    from smoking_counter.models import ModelError
+    from smoking_counter.pipeline import Pipeline
 
     cap = config.capture
     source = args.source or cap.stream_url
 
     detector = None
     if not args.no_landmarks:
-        from smoking_counter.landmarks import LandmarkDetector
-        from smoking_counter.models import ModelError, require_models
-
         try:
-            paths = require_models(config.landmarks.model_dir)
+            detector = _make_detector(config)
         except ModelError as exc:
             print(f"smoking-counter: {exc}", file=sys.stderr)
             return EXIT_USAGE
-        lm = config.landmarks
-        detector = LandmarkDetector(
-            paths["hand"],
-            paths["face"],
-            max_hands=lm.max_hands,
-            min_hand_confidence=lm.min_hand_confidence,
-            min_face_confidence=lm.min_face_confidence,
-        )
     logger.info("Source: %s (target %.1f FPS, %dx%d)", source, cap.target_fps, *cap.resolution)
     if args.always_infer:
         logger.info("--always-infer: landmark detection runs on every frame")
 
-    mg = config.motion_gate
-    gate = MotionGate(method=mg.method, threshold=mg.motion_threshold, hold_s=mg.hold_s)
-    scheduler = InferenceScheduler(hold_s=mg.hold_s, always=args.always_infer)
-    fe = config.features
-    proximity = ProximityTracker(
-        threshold=fe.hand_to_mouth_threshold,
-        window=fe.smoothing_window,
-        hysteresis=fe.hysteresis,
-        face_memory_s=fe.face_memory_s,
-    )
-    fl = config.flame
-    flame_detector = FlameDetector(
-        hsv_ranges=[(r.lower, r.upper) for r in fl.hsv_ranges],
-        min_blob_area=fl.min_blob_area,
-        max_blob_area=fl.max_blob_area,
-        core_value=fl.core_value,
-        min_peak_value=fl.min_peak_value,
-        min_color_fraction=fl.min_color_fraction,
-        min_fill_ratio=fl.min_fill_ratio,
-    )
+    pipeline = Pipeline(config, detector, always_infer=args.always_infer)
+    fsm = pipeline.fsm
     last_flame_ts: float | None = None
-    ev = config.events
-    fsm = LightingEventFSM(
-        event_window_s=ev.event_window_s,
-        cooldown_s=ev.cooldown_s,
-        min_flame_frames=ev.min_flame_frames,
-        max_flame_gap_s=ev.max_flame_gap_s,
-        max_hand_distance=ev.max_hand_distance,
-    )
     window = _StatsWindow()
     total = _StatsWindow()
     reconnects_seen = 0
@@ -424,44 +532,16 @@ def cmd_run(args: argparse.Namespace, config: Config) -> int:
                 if src.stats.reconnects != reconnects_seen:
                     # The scene may have changed while disconnected: relearn it.
                     reconnects_seen = src.stats.reconnects
-                    gate.reset()
-                    scheduler.reset()
-                    proximity.reset()
+                    pipeline.reconnected()
                     last_flame_ts = None
                 # Frames are processed in memory and never written to disk,
                 # unless frame recording was explicitly enabled (see _open_storage).
                 if recorder is not None:
                     recorder.write(frame.image)
                 t0 = time.perf_counter()
-                result = gate.update(frame.image, frame.timestamp)
-                gate_ms = (time.perf_counter() - t0) * 1000
-                landmarks = None
-                by_hand = False
-                if detector is not None and scheduler.should_infer(result.is_open, frame.timestamp):
-                    by_hand = not result.is_open and not scheduler.always
-                    landmarks = detector.detect(frame.image, frame.timestamp)
-                    scheduler.observe(landmarks.hand_near_face(), frame.timestamp)
-                    feature = proximity.update(landmarks)
-                    roi = flame_roi(
-                        feature.face,
-                        landmarks.hands,
-                        (frame.image.shape[1], frame.image.shape[0]),
-                        mouth_face_widths=fl.roi_face_widths,
-                        hand_margin_face_widths=fl.hand_margin_face_widths,
-                    )
-                    flame = flame_detector.detect(frame.image, roi)
-                    event = fsm.update(
-                        FrameSignals(
-                            frame.timestamp,
-                            feature.smoothed,
-                            flame.present,
-                            flame.confidence,
-                        )
-                    )
-                else:
-                    feature = None
-                    flame = None
-                    event = None
+                out = pipeline.process(frame.image, frame.timestamp)
+                result, landmarks, feature = out.gate, out.landmarks, out.feature
+                flame, event = out.flame, out.event
                 if flame is not None and flame.present:
                     # A flame after at least FLAME_GAP_S without one is a new sighting.
                     if last_flame_ts is None or frame.timestamp - last_flame_ts > FLAME_GAP_S:
@@ -525,7 +605,7 @@ def cmd_run(args: argparse.Namespace, config: Config) -> int:
                         break
                 for w in (window, total):
                     w.events += int(event is not None)
-                    w.add(result.is_open, result.motion_ratio, gate_ms, landmarks, by_hand)
+                    w.add(result.is_open, result.motion_ratio, out.gate_ms, landmarks, out.by_hand)
                     w.add_feature(feature)
                     w.add_flame(flame)
                     w.add_timing(proc_ms, overlay_ms)
@@ -557,6 +637,30 @@ def cmd_run(args: argparse.Namespace, config: Config) -> int:
             store.close()
     _print_stats(src, total, final=True)
     return EXIT_OK
+
+
+def _make_detector(config: Config) -> Detector:
+    """MediaPipe hand and face detector. Raises ModelError if a model file is missing."""
+    from smoking_counter.landmarks import LandmarkDetector
+    from smoking_counter.models import require_models
+
+    paths = require_models(config.landmarks.model_dir)
+    lm = config.landmarks
+    return LandmarkDetector(
+        paths["hand"],
+        paths["face"],
+        max_hands=lm.max_hands,
+        min_hand_confidence=lm.min_hand_confidence,
+        min_face_confidence=lm.min_face_confidence,
+    )
+
+
+def _detector_factory(config: Config) -> Callable[[], Detector]:
+    """Check the model files now; return a function that creates a new detector."""
+    from smoking_counter.models import require_models
+
+    require_models(config.landmarks.model_dir)
+    return lambda: _make_detector(config)
 
 
 def _open_storage(
@@ -740,14 +844,6 @@ def _print_stats(src: FrameSource, window: _StatsWindow, final: bool = False) ->
         f"{window.summary()}",
         flush=True,
     )
-
-
-def _not_implemented(name: str, issue: int):
-    def handler(args: argparse.Namespace, config: Config) -> int:
-        print(f"smoking-counter {name}: not implemented yet (see issue #{issue}).", file=sys.stderr)
-        return EXIT_NOT_IMPLEMENTED
-
-    return handler
 
 
 def _setup_logging(level: str) -> None:
