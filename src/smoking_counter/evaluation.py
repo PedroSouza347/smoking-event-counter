@@ -7,7 +7,12 @@ This module defines the ground-truth formats of the evaluation protocol
   with the columns :data:`LABEL_COLUMNS`. Times are positions in the video,
   ``H:MM:SS``, ``MM:SS`` or seconds, with optional decimals.
 * **Splits** (``splits.csv``): which recordings are used for calibration and
-  which are held out for the final test, with the columns :data:`SPLIT_COLUMNS`.
+  which are held out for a final test, with the columns :data:`SPLIT_COLUMNS`
+  and optionally the lighting condition of each recording
+  (:data:`SPLIT_OPTIONAL_COLUMNS`).
+
+:func:`summarize_dataset` counts what the labeled data contains per split, and
+:func:`protocol_gaps` lists what it still lacks (``smoking-counter dataset``).
 
 It also scores predictions against the labels (section 6.3 and 7):
 
@@ -44,6 +49,8 @@ logger = logging.getLogger(__name__)
 
 LABEL_COLUMNS = ("session_id", "event_start", "event_end", "type", "notes")
 SPLIT_COLUMNS = ("session_id", "split")
+SPLIT_OPTIONAL_COLUMNS = ("lighting",)
+"""Optional columns of the split file, after :data:`SPLIT_COLUMNS`."""
 
 POSITIVE_TYPE = "lighting"
 NEGATIVE_TYPES = (
@@ -56,7 +63,14 @@ NEGATIVE_TYPES = (
     "other_flame",
 )
 LABEL_TYPES = (POSITIVE_TYPE, *NEGATIVE_TYPES)
-SPLITS = ("calibration", "test")
+TEST_SPLITS = ("test", "test_2")
+"""Held-out splits, each evaluated once. ``test_2`` holds sessions recorded after
+``test`` was used, so no earlier assignment changes (section 6.4)."""
+SPLITS = ("calibration", *TEST_SPLITS)
+LIGHTING_CONDITIONS = ("daylight", "lamp", "dim", "backlight")
+"""Values of the optional ``lighting`` column of the split file."""
+UNKNOWN_LIGHTING = "unknown"
+"""Lighting condition of a session whose split row leaves it empty."""
 
 MATCH_BEFORE_S = 2.0
 """A predicted event may be up to this many seconds before the labeled start."""
@@ -95,16 +109,25 @@ class Label:
         return self.type == POSITIVE_TYPE
 
 
-def _read_rows(path: Path, columns: tuple[str, ...]) -> Iterable[tuple[int, dict[str, str]]]:
+def _read_rows(
+    path: Path, columns: tuple[str, ...], optional: tuple[str, ...] = ()
+) -> Iterable[tuple[int, dict[str, str]]]:
+    """Rows of a CSV whose header is ``columns``, optionally followed by ``optional``.
+
+    Optional columns that the header leaves out are returned as empty strings.
+    """
+    allowed = [columns + optional[:n] for n in range(len(optional) + 1)]
     with path.open(newline="", encoding="utf-8-sig") as f:
         reader = csv.DictReader(f)
         header = tuple(h.strip() for h in (reader.fieldnames or ()))
-        if header != columns:
-            raise LabelError(f"{path}: header must be {','.join(columns)}, got {','.join(header)}")
+        if header not in allowed:
+            expected = ",".join(columns) + "".join(f"[,{c}]" for c in optional)
+            raise LabelError(f"{path}: header must be {expected}, got {','.join(header)}")
         for line, row in enumerate(reader, start=2):
             if not any((v or "").strip() for v in row.values()):
                 continue  # blank line
-            yield line, {k.strip(): (v or "").strip() for k, v in row.items() if k}
+            values = {k.strip(): (v or "").strip() for k, v in row.items() if k}
+            yield line, {c: values.get(c, "") for c in columns + optional}
 
 
 def load_labels(path: str | Path) -> list[Label]:
@@ -127,21 +150,37 @@ def load_labels(path: str | Path) -> list[Label]:
     return sorted(labels, key=lambda lb: (lb.session_id, lb.start))
 
 
-def load_splits(path: str | Path) -> dict[str, str]:
-    """Read and validate a split file: ``{session_id: "calibration" | "test"}``."""
-    path = Path(path)
-    splits: dict[str, str] = {}
-    for line, row in _read_rows(path, SPLIT_COLUMNS):
+def _load_split_rows(path: Path) -> dict[str, tuple[str, str]]:
+    rows: dict[str, tuple[str, str]] = {}
+    for line, row in _read_rows(path, SPLIT_COLUMNS, SPLIT_OPTIONAL_COLUMNS):
         where = f"{path}:{line}"
-        session, split = row["session_id"], row["split"]
+        session, split, lighting = row["session_id"], row["split"], row["lighting"]
         if not session:
             raise LabelError(f"{where}: session_id is empty")
         if split not in SPLITS:
             raise LabelError(f"{where}: split must be one of {', '.join(SPLITS)}")
-        if session in splits:
+        if lighting and lighting not in LIGHTING_CONDITIONS:
+            raise LabelError(
+                f"{where}: lighting must be empty or one of {', '.join(LIGHTING_CONDITIONS)}"
+            )
+        if session in rows:
             raise LabelError(f"{where}: session {session} is listed twice")
-        splits[session] = split
-    return splits
+        rows[session] = (split, lighting or UNKNOWN_LIGHTING)
+    return rows
+
+
+def load_splits(path: str | Path) -> dict[str, str]:
+    """Read and validate a split file: ``{session_id: split}``, split in :data:`SPLITS`."""
+    return {s: split for s, (split, _) in _load_split_rows(Path(path)).items()}
+
+
+def load_session_lighting(path: str | Path) -> dict[str, str]:
+    """Lighting condition of every session in a split file.
+
+    A value of :data:`LIGHTING_CONDITIONS`, or :data:`UNKNOWN_LIGHTING` when the
+    file has no ``lighting`` column or leaves it empty.
+    """
+    return {s: lighting for s, (_, lighting) in _load_split_rows(Path(path)).items()}
 
 
 # ------------------------------------------------------------------- matching
@@ -321,6 +360,7 @@ class SessionResult:
     session_id: str
     split: str | None
     metrics: Metrics
+    lighting: str | None = None
 
 
 @dataclass(frozen=True)
@@ -329,7 +369,7 @@ class EvaluationReport:
 
     sessions: tuple[SessionResult, ...]
     split: str
-    """``calibration``, ``test`` or ``all``."""
+    """A value of :data:`SPLITS`, or ``all``."""
     config_hash: str = ""
     created_utc: str = ""
     notes: tuple[str, ...] = ()
@@ -346,6 +386,16 @@ class EvaluationReport:
                 totals[s.split] = totals.get(s.split, Metrics()) + s.metrics
         return totals if len(totals) > 1 else {}
 
+    def lighting_totals(self) -> dict[str, Metrics]:
+        """Totals per lighting condition, when the split file gives conditions."""
+        totals: dict[str, Metrics] = {}
+        for s in self.sessions:
+            if s.lighting is not None:
+                totals[s.lighting] = totals.get(s.lighting, Metrics()) + s.metrics
+        if set(totals) <= {UNKNOWN_LIGHTING}:
+            return {}
+        return dict(sorted(totals.items()))
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "split": self.split,
@@ -355,8 +405,14 @@ class EvaluationReport:
             "notes": list(self.notes),
             "total": self.total.to_dict(),
             "split_totals": {k: m.to_dict() for k, m in self.split_totals().items()},
+            "lighting_totals": {k: m.to_dict() for k, m in self.lighting_totals().items()},
             "sessions": [
-                {"session_id": s.session_id, "split": s.split, **s.metrics.to_dict()}
+                {
+                    "session_id": s.session_id,
+                    "split": s.split,
+                    "lighting": s.lighting,
+                    **s.metrics.to_dict(),
+                }
                 for s in self.sessions
             ],
         }
@@ -385,6 +441,18 @@ class EvaluationReport:
         if fp_by_type:
             lines += ["", "False positives by labeled action:", "", "| action | FP |", "|---|---:|"]
             lines += [f"| {t} | {n} |" for t, n in sorted(fp_by_type.items())]
+        by_lighting = self.lighting_totals()
+        if by_lighting:
+            lines += [
+                "",
+                "By lighting condition:",
+                "",
+                "| lighting | sessions | hours | TP | FP | FN | precision | recall | F1 | FP/h |",
+                "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+            ]
+            for name, m in by_lighting.items():
+                n = sum(s.lighting == name for s in self.sessions)
+                lines.append(_md_row(name, str(n), m))
         return "\n".join(lines) + "\n"
 
     def write(self, directory: str | Path, stem: str) -> tuple[Path, Path]:
@@ -417,6 +485,7 @@ def evaluate_predictions(
     split: str = "all",
     config_hash: str = "",
     notes: Sequence[str] = (),
+    lighting: Mapping[str, str] | None = None,
 ) -> EvaluationReport:
     """Score predictions against labels for the sessions in ``durations``.
 
@@ -424,6 +493,8 @@ def evaluate_predictions(
         durations: Recorded duration in seconds of every evaluated session. A
             session without predictions or labels still counts its time.
         splits: Session to split, shown in the report.
+        lighting: Session to lighting condition; the report then adds totals
+            per condition.
 
     Raises:
         ValueError: if a prediction or label belongs to a session not in ``durations``.
@@ -446,6 +517,7 @@ def evaluate_predictions(
                 match_session(by_session_preds[session], by_session_labels[session]),
                 durations[session],
             ),
+            (lighting or {}).get(session) if lighting is not None else None,
         )
         for session in sorted(durations)
     )
@@ -468,6 +540,146 @@ def write_predictions(predictions: Iterable[Prediction], path: str | Path) -> Pa
         for p in predictions:
             writer.writerow((p.session_id, f"{p.time:.3f}", f"{p.confidence:.3f}"))
     return path
+
+
+# ------------------------------------------------------------- dataset summary
+
+MIN_SPLIT_LIGHTINGS = 6
+"""Fewest ``lighting`` labels a split needs (section 6.4)."""
+MIN_SPLIT_NEGATIVES = 6
+"""Fewest negative labels a split needs (section 6.4)."""
+REQUIRED_NEGATIVE_TYPES = ("eat", "phone")
+"""Negative types every split must contain (issue #38)."""
+NO_SPLIT = "(no split)"
+"""Summary row for labeled sessions missing from the split file."""
+
+_SESSION_DATE = re.compile(r"_(\d{8})-\d{6}$")
+
+
+@dataclass(frozen=True)
+class SplitSummary:
+    """What one split of the labeled data contains. Only counts, no content."""
+
+    split: str
+    sessions: int
+    days: int
+    """Different recording dates, from the session ids (``..._YYYYmmdd-HHMMSS``)."""
+    hours: float | None
+    """Recorded hours, or None when a video duration is unknown."""
+    labels: Mapping[str, int]
+    """Labels per type."""
+    lighting: Mapping[str, int]
+    """Sessions per lighting condition."""
+
+    @property
+    def lightings(self) -> int:
+        return self.labels.get(POSITIVE_TYPE, 0)
+
+    @property
+    def negatives(self) -> int:
+        return sum(n for t, n in self.labels.items() if t != POSITIVE_TYPE)
+
+
+def summarize_dataset(
+    labels: Iterable[Label],
+    splits: Mapping[str, str],
+    lighting: Mapping[str, str] | None = None,
+    durations: Mapping[str, float] | None = None,
+) -> list[SplitSummary]:
+    """Count sessions, days, hours, labels and lighting conditions per split.
+
+    Sessions are those in ``splits`` plus any labeled session missing from it
+    (summarized under :data:`NO_SPLIT`). Splits come in the order of :data:`SPLITS`.
+    """
+    labels = list(labels)
+    session_split = dict(splits)
+    for lb in labels:
+        session_split.setdefault(lb.session_id, NO_SPLIT)
+    order = [s for s in (*SPLITS, NO_SPLIT) if s in session_split.values()]
+    summaries = []
+    for split in order:
+        sessions = sorted(s for s, sp in session_split.items() if sp == split)
+        dates = {m.group(1) for s in sessions if (m := _SESSION_DATE.search(s))}
+        known = [durations[s] for s in sessions if durations is not None and s in durations]
+        hours = sum(known) / 3600 if durations is not None and len(known) == len(sessions) else None
+        in_split = set(sessions)
+        summaries.append(
+            SplitSummary(
+                split=split,
+                sessions=len(sessions),
+                days=len(dates),
+                hours=hours,
+                labels=dict(Counter(lb.type for lb in labels if lb.session_id in in_split)),
+                lighting=dict(Counter((lighting or {}).get(s, UNKNOWN_LIGHTING) for s in sessions)),
+            )
+        )
+    return summaries
+
+
+def protocol_gaps(summaries: Iterable[SplitSummary], closed: Iterable[str] = ()) -> list[str]:
+    """What each split still lacks against sections 6.1 and 6.4 and issue #38.
+
+    Splits in ``closed`` (test splits already evaluated) cannot change any more
+    and are not checked.
+    """
+    closed = set(closed)
+    gaps: list[str] = []
+    for s in summaries:
+        if s.split == NO_SPLIT:
+            gaps.append(f"{s.sessions} labeled session(s) are not in the split file")
+            continue
+        if s.split in closed:
+            continue
+        if s.lightings < MIN_SPLIT_LIGHTINGS:
+            gaps.append(f"{s.split}: {s.lightings} lighting labels, needs {MIN_SPLIT_LIGHTINGS}")
+        if s.negatives < MIN_SPLIT_NEGATIVES:
+            gaps.append(f"{s.split}: {s.negatives} negative labels, needs {MIN_SPLIT_NEGATIVES}")
+        missing = [t for t in REQUIRED_NEGATIVE_TYPES if not s.labels.get(t)]
+        if missing:
+            gaps.append(f"{s.split}: no {' or '.join(missing)} labels")
+    return gaps
+
+
+def dataset_markdown(summaries: Sequence[SplitSummary]) -> str:
+    """The summary as Markdown tables: one row per split."""
+    types = [t for t in LABEL_TYPES if any(s.labels.get(t) for s in summaries)]
+    conditions = [
+        c
+        for c in (*LIGHTING_CONDITIONS, UNKNOWN_LIGHTING)
+        if any(s.lighting.get(c) for s in summaries)
+    ]
+    lines = [
+        "| split | sessions | days | hours | " + " | ".join(types) + " |",
+        "|---|---:|---:|---:|" + "---:|" * len(types),
+    ]
+    for s in summaries:
+        hours = "-" if s.hours is None else f"{s.hours:.2f}"
+        counts = " | ".join(str(s.labels.get(t, 0)) for t in types)
+        lines.append(f"| {s.split} | {s.sessions} | {s.days} | {hours} | {counts} |")
+    lines += [
+        "",
+        "Sessions per lighting condition:",
+        "",
+        "| split | " + " | ".join(conditions) + " |",
+        "|---|" + "---:|" * len(conditions),
+    ]
+    for s in summaries:
+        counts = " | ".join(str(s.lighting.get(c, 0)) for c in conditions)
+        lines.append(f"| {s.split} | {counts} |")
+    return "\n".join(lines) + "\n"
+
+
+def video_duration(path: str | Path) -> float | None:
+    """Duration of a video in seconds from its frame count and rate, if readable."""
+    import cv2
+
+    cap = cv2.VideoCapture(str(path))
+    try:
+        frames = cap.get(cv2.CAP_PROP_FRAME_COUNT)
+        fps = cap.get(cv2.CAP_PROP_FPS)
+    finally:
+        cap.release()
+    return frames / fps if frames > 0 and fps > 0 else None
 
 
 # ------------------------------------------------------------ offline running

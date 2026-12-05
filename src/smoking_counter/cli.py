@@ -210,7 +210,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     evaluate.add_argument(
         "--split",
-        choices=("calibration", "test", "all"),
+        choices=("calibration", "test", "test_2", "all"),
         help="sessions to evaluate (default: calibration with a split file, otherwise all)",
     )
     evaluate.add_argument(
@@ -222,9 +222,30 @@ def build_parser() -> argparse.ArgumentParser:
     evaluate.add_argument(
         "--allow-retest",
         action="store_true",
-        help="evaluate the test split again; the report then says it is no longer unbiased",
+        help="evaluate a test split again; the report then says it is no longer unbiased",
     )
     evaluate.set_defaults(handler=cmd_evaluate)
+
+    dataset = sub.add_parser(
+        "dataset",
+        parents=[common],
+        help="what the labeled recordings contain per split, and what they still lack",
+        description="Count sessions, days, hours, labels per type and lighting conditions per "
+        "split, and list what the protocol still needs (docs/METHODOLOGY.md 6.1 and 6.4). "
+        "Prints counts only; runs no detection.",
+    )
+    dataset.add_argument(
+        "--recordings",
+        type=Path,
+        help="folder with the session videos (default: storage.recordings_dir)",
+    )
+    dataset.add_argument(
+        "--labels", type=Path, help="label CSV (default: labels.csv in the recordings folder)"
+    )
+    dataset.add_argument(
+        "--splits", type=Path, help="split CSV (default: splits.csv in the recordings folder)"
+    )
+    dataset.set_defaults(handler=cmd_dataset)
     return parser
 
 
@@ -329,6 +350,11 @@ TEST_MARKER = ".test_split_evaluated.json"
 """Written next to the split file once the test split has been evaluated."""
 
 
+def test_marker(split: str) -> str:
+    """Marker file name of a test split (:data:`TEST_MARKER` for ``test``)."""
+    return TEST_MARKER if split == "test" else f".{split}_split_evaluated.json"
+
+
 def cmd_evaluate(args: argparse.Namespace, config: Config) -> int:
     from smoking_counter import evaluation as ev
     from smoking_counter.models import ModelError
@@ -339,7 +365,9 @@ def cmd_evaluate(args: argparse.Namespace, config: Config) -> int:
     try:
         recordings = ev.find_recordings(recordings_dir)
         labels = ev.load_labels(labels_path)
-        splits = ev.load_splits(splits_path) if args.splits or splits_path.is_file() else None
+        has_splits = bool(args.splits) or splits_path.is_file()
+        splits = ev.load_splits(splits_path) if has_splits else None
+        lighting = ev.load_session_lighting(splits_path) if has_splits else None
     except (ev.LabelError, OSError) as exc:
         print(f"smoking-counter evaluate: {exc}", file=sys.stderr)
         return EXIT_USAGE
@@ -369,12 +397,13 @@ def cmd_evaluate(args: argparse.Namespace, config: Config) -> int:
         return EXIT_USAGE
 
     notes: list[str] = []
-    marker = splits_path.parent / TEST_MARKER
-    if split == "test":
+    is_test = split in ev.TEST_SPLITS
+    marker = splits_path.parent / test_marker(split)
+    if is_test:
         if marker.exists() and not args.allow_retest:
             first = json.loads(marker.read_text(encoding="utf-8")).get("first_utc", "?")
             print(
-                f"smoking-counter evaluate: the test split was already evaluated ({first}). "
+                f"smoking-counter evaluate: the {split} split was already evaluated ({first}). "
                 "It must be used only once (docs/METHODOLOGY.md 6.4). "
                 "Use --allow-retest to run it again; the report will say so.",
                 file=sys.stderr,
@@ -382,10 +411,10 @@ def cmd_evaluate(args: argparse.Namespace, config: Config) -> int:
             return EXIT_USAGE
         if marker.exists():
             notes.append(
-                "the test split was evaluated before: this result is not an unbiased estimate"
+                f"the {split} split was evaluated before: this result is not an unbiased estimate"
             )
         else:
-            notes.append("first and only evaluation of the test split")
+            notes.append(f"first and only evaluation of the {split} split")
 
     try:
         factory = _detector_factory(config)
@@ -417,11 +446,12 @@ def cmd_evaluate(args: argparse.Namespace, config: Config) -> int:
         split,
         cfg_hash,
         notes,
+        lighting,
     )
     stem = f"evaluation_{split}_{time.strftime('%Y%m%d-%H%M%S')}"
     json_path, md_path = report.write(args.output, stem)
     ev.write_predictions(predictions, args.output / f"{stem}_predictions.csv")
-    if split == "test":
+    if is_test:
         _mark_test_split(marker, cfg_hash, report.created_utc)
 
     print()
@@ -437,6 +467,42 @@ def _mark_test_split(marker: Path, cfg_hash: str, created_utc: str) -> None:
     data["runs"].append({"utc": created_utc, "config_hash": cfg_hash})
     marker.parent.mkdir(parents=True, exist_ok=True)
     marker.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+
+def cmd_dataset(args: argparse.Namespace, config: Config) -> int:
+    from smoking_counter import evaluation as ev
+
+    recordings_dir = args.recordings or Path(config.storage.recordings_dir)
+    splits_path = args.splits or recordings_dir / "splits.csv"
+    try:
+        labels = ev.load_labels(args.labels or recordings_dir / "labels.csv")
+        splits = ev.load_splits(splits_path)
+        lighting = ev.load_session_lighting(splits_path)
+        recordings = ev.find_recordings(recordings_dir)
+    except (ev.LabelError, OSError) as exc:
+        print(f"smoking-counter dataset: {exc}", file=sys.stderr)
+        return EXIT_USAGE
+
+    durations = {
+        s: d for s, path in recordings.items() if (d := ev.video_duration(path)) is not None
+    }
+    summaries = ev.summarize_dataset(labels, splits, lighting, durations)
+    print(ev.dataset_markdown(summaries))
+    unsplit = sorted(recordings.keys() - splits.keys())
+    no_video = sorted(splits.keys() - recordings.keys())
+    closed = [s for s in ev.TEST_SPLITS if (splits_path.parent / test_marker(s)).exists()]
+    if closed:
+        print(f"Already evaluated, not checked: {', '.join(closed)}")
+    gaps = ev.protocol_gaps(summaries, closed)
+    gaps += [f"video not in the split file: {s}" for s in unsplit]
+    gaps += [f"no video for session {s} in {recordings_dir}" for s in no_video]
+    if gaps:
+        print("Still needed:")
+        for gap in gaps:
+            print(f"- {gap}")
+    else:
+        print("Every split meets the minimums of the protocol.")
+    return EXIT_OK
 
 
 # ------------------------------------------------------------------------- models

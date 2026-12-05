@@ -135,12 +135,14 @@ Then record with the normal command, for example `smoking-counter run`. Each run
 
 **Conditions to vary across sessions**, so the data covers normal use:
 
-- Lighting: daylight, evening with a desk or ceiling lamp, dim light. Note a strong backlight (window behind the participant) as a separate condition.
+- Lighting: daylight, evening with a desk or ceiling lamp, dim light. Note a strong backlight (window behind the participant) as a separate condition. Write the condition of each session in the `lighting` column of `splits.csv` (section 6.2).
 - Camera distance: the normal position (face about 80 to 100 px wide in the image, see [PHONE_CAMERA_SETUP.md](PHONE_CAMERA_SETUP.md)) and a farther one (face about 60 px wide).
 - Clothing and background: at least two different backgrounds or shirt colors, including one orange or red object in view.
 - Lighter: the usual flint lighter. Matches, if used, are labeled `lighting` as well.
 
 **Natural and scripted actions.** Most lighting actions should be natural (smoking as usual). To reach the minimum numbers faster, scripted sessions are allowed: the participant performs the actions on purpose, at a normal pace, with pauses of at least 30 seconds between them. Mark scripted actions in `notes`.
+
+A plan for the additional sessions of issue #38, with scripts for the confounding actions, is in [`evaluation/RECORDING_PLAN.md`](evaluation/RECORDING_PLAN.md).
 
 **Negative actions** are hand-to-mouth or flame-like actions that must **not** be counted: drinking from a cup or bottle, eating, holding the phone near the mouth, touching the face or chin, yawning or coughing with the hand at the mouth, and other light sources or flames that are not lighting a cigarette (for example a lit screen or a candle).
 
@@ -162,6 +164,14 @@ Labeling rules:
 - A negative label covers the time the hand (or the object) is at the mouth.
 - Label every lighting action in the video. Label negative actions when they are clear; unlabeled time counts as "nothing happening".
 - If an action is not clearly visible (out of frame, fully covered), still label it and write `not visible` in `notes`. It stays in the data: a missed event is a real miss.
+
+The split file assigns each session to a split (section 6.4) and records its lighting:
+
+| Column | Content |
+| --- | --- |
+| `session_id` | As in the label file |
+| `split` | `calibration`, `test` or `test_2` |
+| `lighting` | Optional column: `daylight`, `lamp`, `dim` or `backlight`, the main condition of the session. Empty when it was not noted. |
 
 The label and split files are validated by `smoking_counter.evaluation.load_labels` and `load_splits`, which report the file and line of any error.
 
@@ -187,8 +197,11 @@ The split is by **session**, never inside a session, because frames of the same 
 2. Put about 30% of the recorded hours in `test`, with at least 6 `lighting` and 6 negative labels, and at least one session of each lighting condition.
 3. Use only the calibration sessions to choose thresholds (#15).
 4. Evaluate the chosen configuration on the test sessions **once**, and report that result. If the configuration is changed after looking at test results, the test result is no longer unbiased and this must be stated.
+5. Once the `test` split has been evaluated, new held-out sessions go to a second test split, `test_2`, with the same rules. Sessions already assigned keep their split: the used `test` sessions are not moved into calibration, and its reported results stay as they are.
 
-`smoking-counter evaluate` enforces step 4: it evaluates the calibration split by default, and after the first `--split test` run it writes `.test_split_evaluated.json` next to `splits.csv` and refuses another test run unless `--allow-retest` is given. A report from such a re-run carries a note that it is not an unbiased estimate.
+`smoking-counter evaluate` enforces step 4 for each test split: it evaluates the calibration split by default, and after the first `--split test` run it writes `.test_split_evaluated.json` next to `splits.csv` and refuses another test run unless `--allow-retest` is given (for `test_2`, the file is `.test_2_split_evaluated.json`). A report from such a re-run carries a note that it is not an unbiased estimate. When the split file gives lighting conditions, the report adds totals per condition.
+
+`smoking-counter dataset` prints, per split, the number of sessions, recording days and hours, the labels per type and the sessions per lighting condition, and lists what is still missing against steps 2 and 5 and section 6.1: at least 6 `lighting` and 6 negative labels per split, and at least one `eat` and one `phone` label in each. A test split that has already been evaluated cannot change and is not checked. It prints counts only and runs no detection, so it can be used before any evaluation.
 
 ### 6.5 Storage and deletion of recordings
 

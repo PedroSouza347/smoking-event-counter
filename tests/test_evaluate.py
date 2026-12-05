@@ -312,6 +312,72 @@ def test_test_split_can_be_evaluated_only_once(
     assert len(marker["runs"]) == 2
 
 
+def test_second_test_split_has_its_own_marker(
+    dataset: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rec = dataset / "recordings"
+    write_video(rec / "new.avi", 10.0, [(3.0, 5.0)])
+    with (rec / "labels.csv").open("a", encoding="utf-8") as f:
+        f.write("new,3,5,lighting,\n")
+    (rec / "splits.csv").write_text(
+        "session_id,split,lighting\ncalib,calibration,lamp\ntest,test,\nnew,test_2,dim\n",
+        encoding="utf-8",
+    )
+    assert _evaluate("--split", "test") == EXIT_OK  # the first test split is used up
+    assert _evaluate("--split", "test_2") == EXIT_OK
+    data = _report(dataset, "test_2")
+    assert [s["session_id"] for s in data["sessions"]] == ["new"]
+    assert data["notes"] == ["first and only evaluation of the test_2 split"]
+    assert data["sessions"][0]["lighting"] == "dim"
+    assert (rec / cli.test_marker("test_2")).exists()
+    assert _evaluate("--split", "test_2") == EXIT_USAGE
+    assert "test_2 split was already evaluated" in capsys.readouterr().err
+
+
+def test_evaluate_reports_totals_per_lighting(dataset: Path) -> None:
+    (dataset / "recordings" / "splits.csv").write_text(
+        "session_id,split,lighting\ncalib,calibration,lamp\ntest,calibration,daylight\n",
+        encoding="utf-8",
+    )
+    assert _evaluate() == EXIT_OK
+    data = _report(dataset, "calibration")
+    assert set(data["lighting_totals"]) == {"daylight", "lamp"}
+    assert data["lighting_totals"]["daylight"]["tp"] == 1
+    (md,) = (dataset / "reports" / "evaluation").glob("evaluation_calibration_*.md")
+    assert "| daylight | 1 | " in md.read_text(encoding="utf-8")
+
+
+def test_no_lighting_table_without_conditions(dataset: Path) -> None:
+    assert _evaluate() == EXIT_OK
+    assert _report(dataset, "calibration")["lighting_totals"] == {}
+
+
+def test_dataset_command(dataset: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["dataset", "--config", "eval.yaml", "--recordings", "recordings"]) == EXIT_OK
+    out = capsys.readouterr().out
+    assert "| split | sessions | days | hours | lighting | other_flame |" in out
+    assert "| calibration | 1 | 0 | 0.01 | 2 | 1 |" in out
+    assert "calibration: no eat or phone labels" in out
+    assert "test: 1 lighting labels, needs 6" in out
+
+    assert _evaluate("--split", "test") == EXIT_OK
+    capsys.readouterr()
+    write_video(dataset / "recordings" / "extra.avi", 1.0, [])
+    assert main(["dataset", "--config", "eval.yaml", "--recordings", "recordings"]) == EXIT_OK
+    out = capsys.readouterr().out
+    assert "video not in the split file: extra" in out
+    assert "Already evaluated, not checked: test" in out
+    assert "test: 1 lighting labels" not in out
+
+
+def test_dataset_command_reports_bad_files(
+    dataset: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (dataset / "recordings" / "splits.csv").unlink()
+    assert main(["dataset", "--config", "eval.yaml", "--recordings", "recordings"]) == EXIT_USAGE
+    assert "splits.csv" in capsys.readouterr().err
+
+
 def test_evaluate_without_split_file_uses_all(dataset: Path) -> None:
     (dataset / "recordings" / "splits.csv").unlink()
     assert _evaluate() == EXIT_OK
