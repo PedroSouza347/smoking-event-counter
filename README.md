@@ -121,12 +121,14 @@ With recordings, `labels.csv` and `splits.csv` in `recordings/` (see [docs/METHO
 smoking-counter evaluate                       # calibration split (the default when splits.csv exists)
 smoking-counter evaluate --split all           # every recording
 smoking-counter evaluate --split test          # held-out test split: allowed once
+smoking-counter evaluate --split test_2        # second held-out split (section 6.4): allowed once
+smoking-counter dataset                        # sessions, hours, labels and lighting per split
 smoking-counter evaluate --recordings D:/rec --labels D:/rec/labels.csv --output reports/eval
 ```
 
 The full pipeline runs offline on every recording, as fast as the computer allows. Predicted events are matched to the `lighting` labels, and TP, FP, FN, precision, recall, F1 and false positives per hour are reported per session and in total. The reports go to `reports/evaluation/` (git-ignored): `evaluation_<split>_<time>.json`, `.md`, and `_predictions.csv` with the predicted event times.
 
-The test split can be evaluated only once. A second run needs `--allow-retest`, and its report states that the result is no longer unbiased.
+Each test split (`test`, then `test_2` for later recordings) can be evaluated only once. A second run needs `--allow-retest`, and its report states that the result is no longer unbiased.
 
 To choose thresholds on the calibration split, run `python scripts/calibrate.py`. It writes `reports/calibration/selected.yaml`, which is then used for the single test run: `smoking-counter evaluate --split test --local reports/calibration/selected.yaml`. See [docs/METHODOLOGY.md](docs/METHODOLOGY.md) section 8.
 
