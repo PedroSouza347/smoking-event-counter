@@ -38,7 +38,7 @@ def test_default_yaml_loads_with_all_keys_populated() -> None:
     assert all(v is not None for v in _all_leaf_values(cfg))
     assert cfg.capture.target_fps == 15.0
     assert cfg.capture.resolution == (640, 480)
-    assert cfg.flame.hsv_ranges == (HSVRange((0, 120, 200), (35, 255, 255)),)
+    assert cfg.flame.hsv_ranges == (HSVRange((0, 150, 220), (30, 255, 255)),)
     assert cfg.privacy.privacy_mode is True
     assert cfg.privacy.record_frames is False
 

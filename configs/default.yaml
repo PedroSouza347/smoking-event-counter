@@ -57,9 +57,10 @@ features:
 
 flame:
   # HSV ranges for flame-colored pixels (OpenCV scale: H 0-179, S/V 0-255).
+  # Calibrated (docs/METHODOLOGY.md section 8.2); was [0, 120, 200]-[35, 255, 255].
   hsv_ranges:
-    - lower: [0, 120, 200]
-      upper: [35, 255, 255]
+    - lower: [0, 150, 220]
+      upper: [30, 255, 255]
   # Minimum and maximum blob area in pixels at capture resolution.
   min_blob_area: 4
   max_blob_area: 1500
@@ -81,10 +82,11 @@ events:
   # Time window in seconds in which proximity and flame must co-occur.
   event_window_s: 3.0
   # Minimum time in seconds before another event can be counted.
-  cooldown_s: 60.0
+  # Calibrated (section 8.2); was 60.0.
+  cooldown_s: 30.0
   # Debouncing: flame frames needed before an event is counted, so a
-  # single-frame flame spike never counts.
-  min_flame_frames: 3
+  # single-frame flame spike never counts. Calibrated (section 8.2); was 3.
+  min_flame_frames: 2
   # Longest gap in seconds between flame frames of the same flame.
   max_flame_gap_s: 0.5
   # Hand-to-mouth distance (in face widths) that counts as "hand near the

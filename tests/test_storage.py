@@ -158,7 +158,7 @@ def test_config_hash_is_stable_and_sensitive() -> None:
     assert len(config_hash(a)) == 16
     from dataclasses import replace
 
-    changed = replace(a, events=replace(a.events, cooldown_s=30.0))
+    changed = replace(a, events=replace(a.events, cooldown_s=45.0))
     assert config_hash(changed) != config_hash(a)
 
 

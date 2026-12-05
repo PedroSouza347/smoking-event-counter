@@ -35,9 +35,9 @@ def base() -> Config:
 
 
 def test_with_overrides_merges_and_validates(base: Config) -> None:
-    cfg = with_overrides(base, {"events": {"min_flame_frames": 2}})
-    assert cfg.events.min_flame_frames == 2 and cfg.events.cooldown_s == 5.0
-    assert base.events.min_flame_frames == 3  # the original is unchanged
+    cfg = with_overrides(base, {"events": {"min_flame_frames": 4}})
+    assert cfg.events.min_flame_frames == 4 and cfg.events.cooldown_s == 5.0
+    assert base.events.min_flame_frames == 2  # the original is unchanged
     hsv = [{"lower": [0, 90, 180], "upper": [35, 255, 255]}]
     assert with_overrides(base, {"flame": {"hsv_ranges": hsv}}).flame.hsv_ranges[0].lower == (
         0,
@@ -137,16 +137,20 @@ def test_search_counts_changes_from_the_base(clip: Path, base: Config) -> None:
     )
     track = extract_track(clip, base, grid.flame_settings(), FakeDetector)
     trials = search([track], [], base, grid)
-    assert [t.changes for t in trials] == [1, 2, 0, 1]  # (2, 1.0) (2, 1.3) (3, 1.0) (3, 1.3)
+    assert [t.changes for t in trials] == [0, 1, 1, 2]  # (2, 1.0) (2, 1.3) (3, 1.0) (3, 1.3)
     chosen, _ = select(trials)  # no labels, no difference between the trials but FP
     assert chosen.metrics.fp == min(t.metrics.fp for t in trials)
 
 
 def test_select_when_nothing_meets_the_cap() -> None:
-    trials = [_trial(0, tp=10, fp=4, fn=0), _trial(1, tp=2, fp=2, fn=8), _trial(2, 9, 2, 1)]
+    trials = [_trial(0, tp=10, fp=3, fn=0), _trial(1, tp=2, fp=2, fn=8), _trial(2, 9, 2, 1)]
     chosen, meets = select(trials, fp_cap=0.5)
     assert not meets
-    assert chosen.index == 2  # fewest FP/h (2, tied with trial 1), then higher F1
+    assert chosen.index == 0  # highest F1 (0.87), although trial 2 has fewer FP/h
+    # Same F1 over the cap: fewer FP per hour wins.
+    tied = [_trial(0, tp=9, fp=2, fn=2, hours=1.0), _trial(1, tp=9, fp=2, fn=2, hours=2.0)]
+    chosen, meets = select(tied, fp_cap=0.5)
+    assert not meets and chosen.index == 1
 
 
 def test_select_needs_trials() -> None:

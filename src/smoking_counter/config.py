@@ -73,7 +73,7 @@ class HSVRange:
 
 @dataclass(frozen=True)
 class FlameConfig:
-    hsv_ranges: tuple[HSVRange, ...] = (HSVRange(lower=(0, 120, 200), upper=(35, 255, 255)),)
+    hsv_ranges: tuple[HSVRange, ...] = (HSVRange(lower=(0, 150, 220), upper=(30, 255, 255)),)
     min_blob_area: int = 4
     max_blob_area: int = 1500
     core_value: int = 245
@@ -87,8 +87,8 @@ class FlameConfig:
 @dataclass(frozen=True)
 class EventsConfig:
     event_window_s: float = 3.0
-    cooldown_s: float = 60.0
-    min_flame_frames: int = 3
+    cooldown_s: float = 30.0
+    min_flame_frames: int = 2
     max_flame_gap_s: float = 0.5
     max_hand_distance: float = 1.0
 
