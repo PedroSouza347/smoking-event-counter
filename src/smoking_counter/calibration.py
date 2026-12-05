@@ -24,9 +24,9 @@ Selection (:func:`select`): the highest F1 among settings with at most
 ``fp_cap`` false positives per hour; ties go to fewer false positives per hour,
 then higher recall, then fewer changes from the base configuration (so the
 current values stay when the data cannot tell settings apart), then the earlier
-grid entry. If no setting meets the cap,
-the one with the fewest false positives per hour (then highest F1) is chosen and
-flagged.
+grid entry. If no setting meets the cap, the same order is applied to all
+settings (highest F1, then fewest false positives per hour) and the result is
+flagged as not meeting the cap.
 
 Run it with ``python scripts/calibrate.py``; see ``docs/METHODOLOGY.md``
 section 8.
@@ -319,10 +319,14 @@ def select(trials: Sequence[Trial], fp_cap: float = DEFAULT_FP_CAP) -> tuple[Tri
     def recall(t: Trial) -> float:
         return t.metrics.recall if t.metrics.recall is not None else -1.0
 
+    def order(t: Trial) -> tuple:
+        return (-f1(t), fph(t), -recall(t), t.changes, t.index)
+
     eligible = [t for t in trials if t.meets(fp_cap)]
     if eligible:
-        return min(eligible, key=lambda t: (-f1(t), fph(t), -recall(t), t.changes, t.index)), True
-    return min(trials, key=lambda t: (fph(t), -f1(t), -recall(t), t.changes, t.index)), False
+        return min(eligible, key=order), True
+    # No setting meets the cap: the best F1 overall, flagged (METHODOLOGY 8.1).
+    return min(trials, key=order), False
 
 
 # -------------------------------------------------------------------- outputs
@@ -406,7 +410,7 @@ def report_markdown(
         f"- sessions: {summary['sessions']}, recorded hours: {chosen.metrics.observed_hours:.2f}, "
         f"lighting labels: {chosen.metrics.tp + chosen.metrics.fn}",
         f"- grid: {summary['trials']} trials; selection: highest F1 with FP/h <= {fp_cap:g}",
-        f"- cap met: {'yes' if meets_cap else 'NO (fewest FP/h chosen instead)'}",
+        f"- cap met: {'yes' if meets_cap else 'NO (highest F1 overall chosen instead)'}",
         "",
         "## Chosen setting",
         "",

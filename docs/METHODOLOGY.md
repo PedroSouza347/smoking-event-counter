@@ -56,11 +56,11 @@ Measured cost on the development computer (CPU only, live phone stream, 640x480)
 | `flame.roi_face_widths` | 1.0 | Half size of the search square around the mouth, face widths |
 | `events.max_hand_distance` | 1.0 | Hand-to-mouth distance that counts for an event, face widths |
 | `events.event_window_s` | 3.0 | Seconds between hand near the mouth and flame |
-| `events.min_flame_frames` | 3 | Flame frames needed (debouncing) |
+| `events.min_flame_frames` | 2 | Flame frames needed (debouncing) |
 | `events.max_flame_gap_s` | 0.5 | Longest gap inside one flame, seconds |
-| `events.cooldown_s` | 60.0 | Seconds after an event during which nothing is counted |
+| `events.cooldown_s` | 30.0 | Seconds after an event during which nothing is counted |
 
-These are the values before calibration. Section 8 describes how they are tuned and will record any change.
+The flame color range (`flame.hsv_ranges`) is H 0 to 30, S at least 150 and V at least 220. These are the calibrated values (section 8.2): calibration changed `flame.hsv_ranges` (before: H 0 to 35, S at least 120, V at least 200), `events.min_flame_frames` (before: 3) and `events.cooldown_s` (before: 60 s).
 
 ## 4. Features
 
@@ -83,7 +83,7 @@ The event rule uses the smoothed distance with the looser `events.max_hand_dista
 A lit lighter appears on camera as a small blob with an overexposed, almost white core and a yellow-orange rim.
 
 1. **Search region.** The smallest box that contains a square of plus or minus `flame.roi_face_widths` face widths around the mouth and the box of each hand within 1.5 face widths of the mouth (with a margin of 0.5 face widths). Without a face, the boxes around the visible hands are used. Lamps, screens and orange objects outside this region are ignored.
-2. **Candidate pixels.** In HSV, a pixel is a candidate if it is flame-colored (H 0 to 35, S at least 120, V at least 200 by default) or very bright (V at least 245, the white core).
+2. **Candidate pixels.** In HSV, a pixel is a candidate if it is flame-colored (H 0 to 30, S at least 150, V at least 220 by default) or very bright (V at least 245, the white core).
 3. **Blob filters.** Connected groups of candidates are kept if their area is 4 to 1500 px, their brightest pixel reaches V 240, at least 20% of their pixels are flame-colored (rejects white glare on glasses, teeth or walls) and they fill at least 30% of their bounding box (rejects thin lines and edges).
 4. **Confidence.** The mean of three scores in [0, 1]: brightness (peak V from 240 to 255), color (color fraction, 1 at 0.6 or more) and compactness (fill ratio, 1 at 0.6 or more). The blob with the highest confidence is used.
 
@@ -100,14 +100,14 @@ The state machine (`LightingEventFSM`) turns the per-frame distance and flame va
 
 Rules:
 
-- **Flame run.** Flame frames with gaps of at most `max_flame_gap_s` (0.5 s) form one run; a longer gap starts a new run. A run that ended with fewer than `min_flame_frames` (3) frames is dropped, so a single-frame spike never counts.
-- **Co-occurrence.** An event is confirmed on the first frame where the run has at least 3 frames and the hand was within `max_hand_distance` of the mouth within `event_window_s` (3 s) before, during or after the run (the hand may come back to the mouth just after the first flame).
-- **Cooldown.** After an event, nothing is counted for `cooldown_s` (60 s). Relighting the same cigarette therefore gives one event; two cigarettes lit less than 60 s apart give one event too (section 9).
+- **Flame run.** Flame frames with gaps of at most `max_flame_gap_s` (0.5 s) form one run; a longer gap starts a new run. A run that ended with fewer than `min_flame_frames` (2) frames is dropped, so a single-frame spike never counts.
+- **Co-occurrence.** An event is confirmed on the first frame where the run has at least `min_flame_frames` frames and the hand was within `max_hand_distance` of the mouth within `event_window_s` (3 s) before, during or after the run (the hand may come back to the mouth just after the first flame).
+- **Cooldown.** After an event, nothing is counted for `cooldown_s` (30 s). Relighting the same cigarette within 30 s therefore gives one event; two cigarettes lit less than 30 s apart give one event too (section 9).
 - **Event confidence.** The mean of the best flame confidence of the run, the run length (1 at twice the minimum frames) and the hand closeness (`1 - distance / max_hand_distance`).
 
 Each event also stores its duration, flame frames, best flame confidence, flame area and smallest hand distance, for later analysis.
 
-**Development trials.** During development the pipeline was tried live with the phone camera, in short scripted trials that are **not** the evaluation of section 6: 10 lighter flames at the mouth gave 10 flame detections and 10 events, one per flame; 10 drinking and hand-to-mouth actions without a flame gave 0 events; 5 minutes of normal use without lighting gave no flame; three lightings at 10 s, 30 s and 85 s gave 2 events (the relight at 30 s fell in the cooldown). These trials only show that the mechanism works in the development setting; the measured accuracy comes from sections 6 to 8.
+**Development trials.** During development the pipeline was tried live with the phone camera, in short scripted trials that are **not** the evaluation of section 6: 10 lighter flames at the mouth gave 10 flame detections and 10 events, one per flame; 10 drinking and hand-to-mouth actions without a flame gave 0 events; 5 minutes of normal use without lighting gave no flame; three lightings at 10 s, 30 s and 85 s gave 2 events (the relight at 30 s fell in the cooldown, then 60 s). These trials only show that the mechanism works in the development setting; the measured accuracy comes from sections 6 to 8.
 
 ## 6. Evaluation Protocol
 
@@ -228,7 +228,7 @@ python scripts/calibrate.py --grid my_grid.yaml --fp-cap 0.5
 
 1. **Searched values.** `configs/calibration_grid.yaml` lists the values tried for flame color (HSV ranges), blob area limits, `events.max_hand_distance`, `events.event_window_s`, `events.min_flame_frames` and `events.cooldown_s`; every combination is a trial (1,458 with the default grid). Each list contains the current default. `features.hand_to_mouth_threshold` is not searched: it only drives the "approach" log and the debug overlay; the hand distance that decides an event is `events.max_hand_distance`.
 2. **Two stages.** Each calibration recording is read once: motion gate, landmarks and hand-to-mouth distance run with the base configuration, and the flame detector runs for every flame setting of the grid. Only per-frame numbers are kept (cached in `reports/calibration/cache/`, git-ignored). Each trial then replays these numbers through the event state machine, which takes seconds. A test checks that the replay gives exactly the events of a full pipeline run for every setting.
-3. **Selection.** The trial with the highest F1 among those with at most 0.5 false positives per hour; ties go to fewer false positives per hour, then higher recall, then fewer changes from the current configuration (so the current values stay when the data cannot tell settings apart), then the earlier grid entry. If no trial meets the cap, the trial with the fewest false positives per hour is chosen and the report says the cap was not met.
+3. **Selection.** The trial with the highest F1 among those with at most 0.5 false positives per hour; ties go to fewer false positives per hour, then higher recall, then fewer changes from the current configuration (so the current values stay when the data cannot tell settings apart), then the earlier grid entry. If no trial meets the cap, the same order is applied to all trials (highest F1, then fewest false positives per hour, and so on) and the report says the cap was not met. Until the first calibration (section 8.2) the fallback was the trial with the fewest false positives per hour; it was changed because on the real data that trial missed one lighting in three to save two false positives in four hours.
 4. **Outputs** in `reports/calibration/` (git-ignored, aggregated numbers only): `calibration.md` (summary and top trials), `trials.csv` (every trial) and `selected.yaml` (the chosen values as an override file).
 5. **Final test, once** (section 6.4), with the base configuration plus the chosen values:
 
@@ -242,7 +242,36 @@ The target is F1 >= 0.85 and at most 0.5 false positives per hour on the test sp
 
 ### 8.2 Results
 
-Pending: the evaluation recordings (section 6.1) have not been collected yet. This section will give the calibration-split result, the chosen values, the single test-split result, the date and the exact commands and configuration hash used.
+**Data.** 14 recordings on 3 days (2 to 4 December 2026), 5.74 hours, 640x480 at 15 FPS, one participant at one desk. Labels: 51 `lighting` and 61 negative actions (41 `face_touch`, 11 `drink`, 9 `other_flame`), all natural. Split by session (section 6.4): calibration 11 sessions, 4.06 h, 37 lightings and 49 negatives; test 3 sessions (2 days), 1.68 h, 14 lightings and 12 negatives. Deviations from section 6.1: there are no `eat` or `phone` labels, and the lighting conditions were not noted per session.
+
+**Calibration split** (1,458 trials, code at commit `49fdf95`):
+
+| Setting | TP | FP | FN | Precision | Recall | F1 | FP/h |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Previous defaults | 29 | 14 | 8 | 0.674 | 0.784 | 0.725 | 3.45 |
+| Fewest FP/h (previous fallback) | 24 | 4 | 13 | 0.857 | 0.649 | 0.738 | 0.99 |
+| **Chosen: highest F1** | **29** | **6** | **8** | **0.829** | **0.784** | **0.806** | **1.48** |
+
+No trial met the cap of 0.5 FP/h (the fewest was 4 false positives, 0.99 FP/h). The previous fallback rule picked the setting with the fewest false positives, which missed 13 of 37 lightings. The participant chose the highest-F1 setting instead, before any test result was seen, and the fallback rule was changed to match (section 8.1). 27 trials tie on F1 and FP/h; the tie-break kept the most previous defaults. The chosen values, now in `configs/default.yaml`: flame color H 0 to 30, S at least 150, V at least 220; `events.min_flame_frames` 2; `events.cooldown_s` 30 s; all other values unchanged. The shorter cooldown matters because the calibration data has lightings 19 s, 24 s and 55 s apart.
+
+**Test split.** The chosen configuration (configuration hash `03f1322fa5442ad1`) was evaluated with `smoking-counter evaluate --split test --local <chosen values>`:
+
+| Run | Labels | TP | FP | FN | Precision | Recall | F1 | FP/h |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1, first and only blind run | as first labeled | 11 | 7 | 3 | 0.611 | 0.786 | 0.688 | 4.17 |
+| 2, re-run (`--allow-retest`) | lighting start times revised | 14 | 4 | 0 | 0.778 | 1.000 | 0.875 | 2.38 |
+
+**Label revision.** Run 1 showed that every label was exactly 3.0 s long: the labeling tool placed the start 3 s before the key press when no start was marked, and the key was often pressed late. In one test session, each of the 3 missed lightings had a predicted event 6 to 8 s before the labeled start, just outside the 2 s tolerance, and these predictions were counted as false positives. The participant then re-timed **all** 51 lighting labels (both splits) in the video, without seeing the predictions: the start is when the hand with the lighter reaches the face. The median start moved 2.0 s later; the 3 test labels above moved 7 to 13 s earlier. Re-running the calibration on the revised labels gave the same metrics and the same chosen setting, so the revision did not change the configuration. Run 2 counts the same predictions as run 1 against the revised labels. It is not an unbiased estimate: the revision was made after run 1 was seen. Both runs are reported.
+
+**Against the target** (F1 >= 0.85, at most 0.5 FP/h): run 2 reaches the F1 target (0.875); the false-positive rate (2.38 FP/h, about one extra count every 25 minutes of observation) is above the cap. Of the 4 false positives, 1 is in an `other_flame` label (a flame that was not a lighting) and 3 are outside every label. The cap was not met on the calibration split either, so a lower false-positive rate needs a new signal, for example a temporal (flicker) test of the flame or a check that the flame is at the cigarette tip, rather than other thresholds of the current ones.
+
+Commands (labels and recordings in `recordings/`, git-ignored):
+
+```bash
+python scripts/calibrate.py
+smoking-counter evaluate --split test --local reports/calibration/selected.yaml                  # run 1 (blind)
+smoking-counter evaluate --split test --allow-retest --local reports/calibration/selected.yaml   # run 2
+```
 
 ## 9. Limitations
 
@@ -252,10 +281,10 @@ Pending: the evaluation recordings (section 6.1) have not been collected yet. Th
 - **Lighting.** A strong backlight (window behind the participant) darkens the face and can hide the landmarks; very dim light raises sensor noise. Camera auto-exposure changes how bright the flame looks.
 - **Lighter type.** Electronic (arc or plasma) lighters have no flame and are not detected. Matches are detected like a lighter flame.
 - **Other flames and lights.** A candle, a lighter used for something else, or a bright orange reflection near the face while the hand is at the mouth can be counted. The flame check has no flicker (temporal) test.
-- **Cooldown.** Two cigarettes lit within `cooldown_s` (60 s) count as one; a relight more than 60 s later counts twice.
+- **Cooldown.** Two cigarettes lit within `cooldown_s` (30 s) count as one; a relight of the same cigarette more than 30 s later counts twice.
 - **Observation gaps.** Time when the program is not running, the phone is disconnected or the participant is away is not observed. Counts must be read together with the observed hours, never as a full-day total.
-- **Labels.** Ground truth is labeled by the participant from video, with the timing errors and judgment calls that implies; the matching tolerance (section 6.3) absorbs small timing errors only.
-- **Small evaluation set.** About 20 lighting actions give wide uncertainty: one detection more or less changes recall by 5 percentage points.
+- **Labels.** Ground truth is labeled by the participant from video, with the timing errors and judgment calls that implies; the matching tolerance (section 6.3) absorbs small timing errors only. In this study the first labels were placed late (section 8.2), which turned correct detections into one missed lighting plus one false positive each.
+- **Small evaluation set.** The test split has 14 lighting actions: one detection more or less changes recall by 7 percentage points. With 4 false positives in 1.68 hours, the false-positive rate is known only roughly.
 
 ## 10. Reproducibility
 
@@ -273,5 +302,5 @@ Everything needed to reproduce a reported number is recorded with it:
   smoking-counter evaluate --split test --local reports/calibration/selected.yaml  # once (section 6.4)
   ```
 
-  The offline run reads every frame of the files in order and has no randomness, so the same inputs give the same predictions. Section 8.2 will list the exact commands, commit and configuration hash used.
+  The offline run reads every frame of the files in order and has no randomness, so the same inputs give the same predictions. Section 8.2 lists the commands, commit and configuration hash used for the reported results.
 - **Data.** Recordings and labels are personal data and are not published (see [PRIVACY.md](PRIVACY.md)). Only aggregated numbers are reported, so results can be checked against the method but not rerun by others.
