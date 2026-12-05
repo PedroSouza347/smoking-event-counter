@@ -263,7 +263,7 @@ No trial met the cap of 0.5 FP/h (the fewest was 4 false positives, 0.99 FP/h). 
 
 **Label revision.** Run 1 showed that every label was exactly 3.0 s long: the labeling tool placed the start 3 s before the key press when no start was marked, and the key was often pressed late. In one test session, each of the 3 missed lightings had a predicted event 6 to 8 s before the labeled start, just outside the 2 s tolerance, and these predictions were counted as false positives. The participant then re-timed **all** 51 lighting labels (both splits) in the video, without seeing the predictions: the start is when the hand with the lighter reaches the face. The median start moved 2.0 s later; the 3 test labels above moved 7 to 13 s earlier. Re-running the calibration on the revised labels gave the same metrics and the same chosen setting, so the revision did not change the configuration. Run 2 counts the same predictions as run 1 against the revised labels. It is not an unbiased estimate: the revision was made after run 1 was seen. Both runs are reported.
 
-**Against the target** (F1 >= 0.85, at most 0.5 FP/h): run 2 reaches the F1 target (0.875); the false-positive rate (2.38 FP/h, about one extra count every 25 minutes of observation) is above the cap. Of the 4 false positives, 1 is in an `other_flame` label (a flame that was not a lighting) and 3 are outside every label. The cap was not met on the calibration split either, so a lower false-positive rate needs a new signal, for example a temporal (flicker) test of the flame or a check that the flame is at the cigarette tip, rather than other thresholds of the current ones.
+**Against the target** (F1 >= 0.85, at most 0.5 FP/h): run 2 reaches the F1 target (0.875); the false-positive rate (2.38 FP/h, about one extra count every 25 minutes of observation) is above the cap. Of the 4 false positives, 1 is in an `other_flame` label (a flame that was not a lighting) and 3 are outside every label. The cap was not met on the calibration split either; section 8.3 analyzes why.
 
 Commands (labels and recordings in `recordings/`, git-ignored):
 
@@ -273,6 +273,37 @@ smoking-counter evaluate --split test --local reports/calibration/selected.yaml 
 smoking-counter evaluate --split test --allow-retest --local reports/calibration/selected.yaml   # run 2
 ```
 
+### 8.3 False-positive analysis
+
+This analysis (issue #37) looked for a way to reach the cap of 0.5 FP/h with the current signals. It used the **calibration split only**; the test split was not opened. Only numbers were extracted from the recordings (per-frame hand, face and flame measurements), and they stay on the participant's computer.
+
+**Breakdown.** The chosen setting of section 8.2 has 6 false positives and 8 missed lightings on the calibration split. Of the 6 false positives, 1 is in an `other_flame` label and 5 are outside every label. Of the 8 missed lightings, 5 have no flame detected (hidden by the hand or too dim), 2 are blocked by an earlier false trigger of the same lighting (5 s and 13 s before the labeled start, followed by the 30 s cooldown), and 1 is the second of two lightings 28 s apart, inside the cooldown.
+
+**Blind check of unlabeled moments.** To learn whether the 5 unlabeled false positives were detector errors or missing labels, the participant reviewed 13 moments in the video, 40 s each, in random order: the 5 false positives mixed with 8 decoys (6 moments with the hand near the face and 2 with a flame, all far from any predicted event). The participant did not know which moments were which, and labeled what they saw with the labeling tool (`--conferir` mode); the key was kept in a separate file and compared afterwards. Result:
+
+- 2 false positives were the same cigarette lit twice, 45 s apart; neither was labeled. They were added as **one** `lighting` label (the second lighting is a relight of the same cigarette).
+- 1 was the early trigger 5 s before a labeled lighting (the participant saw only that lighting).
+- 2 showed no lighting: one early trigger 13 s before a labeled lighting, and one with no labeled action near it.
+- No decoy showed a lighting. 11 unlabeled `face_touch` actions were seen in the decoys; they were not added to the labels, so the negative labels are known to be incomplete.
+
+**Corrected labels.** After the correction there are 52 `lighting` labels (38 in the calibration split). The calibration (1,458 trials, code at commit `4960070`) was re-run on them and chose the same values as before:
+
+| Labels | TP | FP | FN | Precision | Recall | F1 | FP/h |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| As in section 8.2 | 29 | 6 | 8 | 0.829 | 0.784 | 0.806 | 1.48 |
+| **Corrected** | **30** | **5** | **8** | **0.857** | **0.789** | **0.822** | **1.23** |
+
+The 5 remaining false positives: 1 relight of the same cigarette counted a second time (a known limit of the cooldown, section 9), 1 `other_flame`, 2 early triggers before a real lighting, and 1 with nothing seen. The cap allows 2 false positives in 4.06 hours.
+
+**What was tried and did not help** (calibration split, corrected labels unless noted):
+
+- **Flame persistence and shape.** The false positives have 4 to 16 flame frames, the same range as real lightings; flame area, fill and color fraction overlap too.
+- **Flame near the mouth**, not only near the hand. Requiring the flame within 1.2 face widths of the mouth removed 1 false positive (on the labels of section 8.2: 1.48 to 1.23 FP/h) and no true positive. It was not adopted: it rests on a single case.
+- **Timestamping an event at the last flame of a burst** (merging flame bursts up to 2 to 8 s apart), to move early triggers onto the real lighting. Equal results at 2 to 3 s, worse at 5 to 8 s.
+- **Longer cooldown** (45 s, 60 s). The same 5 false positives, and fewer true positives.
+
+**Conclusion.** The remaining false positives look like real lightings to every current signal: a flame, as long and as close to the mouth, with the hand at the face. Reaching 0.5 FP/h needs a signal that confirms a cigarette is being lit, for example the cigarette between the lips and the flame, or exhaled smoke after it (issue #39). The detection code and the default configuration are unchanged by this analysis.
+
 ## 9. Limitations
 
 - **Single participant, single setting.** Thresholds are tuned and evaluated on recordings of one person at one desk. Results do not transfer to other people, cameras or rooms without new data.
@@ -280,10 +311,10 @@ smoking-counter evaluate --split test --allow-retest --local reports/calibration
 - **Occlusion.** A flame fully hidden by the hand is not seen. A hand covering the face for more than 0.5 s loses the face, and with it the distance.
 - **Lighting.** A strong backlight (window behind the participant) darkens the face and can hide the landmarks; very dim light raises sensor noise. Camera auto-exposure changes how bright the flame looks.
 - **Lighter type.** Electronic (arc or plasma) lighters have no flame and are not detected. Matches are detected like a lighter flame.
-- **Other flames and lights.** A candle, a lighter used for something else, or a bright orange reflection near the face while the hand is at the mouth can be counted. The flame check has no flicker (temporal) test.
+- **Other flames and lights.** A candle, a lighter used for something else, or a bright orange reflection near the face while the hand is at the mouth can be counted. Nothing checks that a cigarette is present (section 8.3).
 - **Cooldown.** Two cigarettes lit within `cooldown_s` (30 s) count as one; a relight of the same cigarette more than 30 s later counts twice.
 - **Observation gaps.** Time when the program is not running, the phone is disconnected or the participant is away is not observed. Counts must be read together with the observed hours, never as a full-day total.
-- **Labels.** Ground truth is labeled by the participant from video, with the timing errors and judgment calls that implies; the matching tolerance (section 6.3) absorbs small timing errors only. In this study the first labels were placed late (section 8.2), which turned correct detections into one missed lighting plus one false positive each.
+- **Labels.** Ground truth is labeled by the participant from video, with the timing errors and judgment calls that implies; the matching tolerance (section 6.3) absorbs small timing errors only. In this study the first labels were placed late (section 8.2), which turned correct detections into one missed lighting plus one false positive each. The negative labels are incomplete: a blind check of 13 moments found 1 unlabeled lighting and 11 unlabeled `face_touch` actions (section 8.3).
 - **Small evaluation set.** The test split has 14 lighting actions: one detection more or less changes recall by 7 percentage points. With 4 false positives in 1.68 hours, the false-positive rate is known only roughly.
 
 ## 10. Reproducibility

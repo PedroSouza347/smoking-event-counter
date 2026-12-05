@@ -5,7 +5,7 @@
 
 A personal behavioral-measurement study. The tool counts how many times a person lights a cigarette while sitting in front of a computer, using a smartphone as the camera and computer vision on the video stream.
 
-> **Status:** the full pipeline works live (capture, motion gate, landmarks, flame detection, event counting, storage and analytics), with tools to evaluate and calibrate it on labeled recordings. The thresholds are calibrated on 5.7 hours of labeled recordings of one participant: on the held-out test split the counter found 14 of 14 lightings with 2.4 false positives per hour ([METHODOLOGY.md](docs/METHODOLOGY.md), section 8.2, with the limits of that result). See the [roadmap](#roadmap).
+> **Status:** the full pipeline works live (capture, motion gate, landmarks, flame detection, event counting, storage and analytics), with tools to evaluate and calibrate it on labeled recordings. The thresholds are calibrated on 5.7 hours of labeled recordings of one participant: on the held-out test split the counter found 14 of 14 lightings with 2.4 false positives per hour ([METHODOLOGY.md](docs/METHODOLOGY.md), section 8.2, with the limits of that result). That rate is above the target of 0.5 per hour, and the current signals cannot bring it lower (section 8.3). See the [roadmap](#roadmap).
 
 ## Goal
 
