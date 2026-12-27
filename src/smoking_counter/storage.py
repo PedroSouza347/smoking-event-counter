@@ -41,6 +41,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from smoking_counter import __version__
+from smoking_counter.frame_times import FrameTimesWriter, times_path
 
 if TYPE_CHECKING:
     import numpy as np
@@ -320,7 +321,9 @@ class FrameRecorder:
     evaluation dataset (#13).
 
     Refuses to start unless ``privacy_mode`` is false and ``record_frames``
-    is true. Writes ``<directory>/session_<id>_<local time>.mp4``.
+    is true. Writes ``<directory>/session_<id>_<local time>.mp4`` and, next to
+    it, the real capture time of every frame (:mod:`smoking_counter.frame_times`),
+    because the video itself has a fixed frame rate and the stream does not.
     """
 
     def __init__(
@@ -343,9 +346,11 @@ class FrameRecorder:
         name = f"session_{session_id}_{stamp}.mp4" if session_id else f"session_{stamp}.mp4"
         self.path = self.directory / name
         self._writer: Any = None
+        self._times: FrameTimesWriter | None = None
         self.frames = 0
 
-    def write(self, image: np.ndarray) -> None:
+    def write(self, image: np.ndarray, timestamp: float, wall_time: float | None) -> None:
+        """Add a frame with its capture time (monotonic clock, and wall clock if known)."""
         import cv2
 
         if self._writer is None:
@@ -355,10 +360,16 @@ class FrameRecorder:
             self._writer = cv2.VideoWriter(str(self.path), fourcc, self.fps, (w, h))
             if not self._writer.isOpened():
                 raise OSError(f"cannot open {self.path} for writing")
+            self._times = FrameTimesWriter(times_path(self.path))
         self._writer.write(image)
+        if self._times is not None:
+            self._times.write(timestamp, wall_time)
         self.frames += 1
 
     def close(self) -> None:
         if self._writer is not None:
             self._writer.release()
             self._writer = None
+        if self._times is not None:
+            self._times.close()
+            self._times = None

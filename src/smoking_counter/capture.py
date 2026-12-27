@@ -14,7 +14,9 @@ Two modes are supported, chosen from the source string:
 * **Local file** (any other source). Frames are read synchronously and
   subsampled to ``target_fps`` using the file's own frame rate, so every run
   over the same file yields the same frames. No frames are dropped because of
-  processing speed. The source ends at end of file.
+  processing speed. The source ends at end of file. When the recorder saved
+  the real frame times next to the video (:mod:`smoking_counter.frame_times`),
+  they are the frame timestamps; otherwise the position in the video is.
 
 Frames are kept in memory only. This module never writes images to disk.
 """
@@ -33,6 +35,8 @@ from typing import Protocol
 
 import cv2
 import numpy as np
+
+from smoking_counter.frame_times import FrameTimes, load_frame_times
 
 logger = logging.getLogger(__name__)
 
@@ -62,7 +66,7 @@ class Frame:
     """Sequential index of emitted frames, starting at 0."""
     timestamp: float
     """Capture time in seconds. Monotonic clock for live streams,
-    position in the video for files."""
+    seconds since the first frame for files."""
     wall_time: float
     """Wall-clock capture time (``time.time()``). Equals ``timestamp`` for files."""
 
@@ -174,6 +178,7 @@ class FrameSource:
 
         # File mode state.
         self._file_fps = 0.0
+        self._file_times: FrameTimes | None = None
         self._file_pos = 0
         self._next_file_time = 0.0
         self._finished = False
@@ -233,6 +238,18 @@ class FrameSource:
     def file_fps(self) -> float:
         """Frame rate of a local file once opened (0 for live streams)."""
         return self._file_fps
+
+    @property
+    def file_times(self) -> FrameTimes | None:
+        """Real frame times of a recording, or None when the file has none."""
+        return self._file_times
+
+    @property
+    def file_duration_s(self) -> float:
+        """Time covered by a file once it was read to the end (0 for live streams)."""
+        if self._file_times is not None:
+            return self._file_times.duration_s
+        return self._frames_read / self._file_fps if self._file_fps > 0 else 0.0
 
     @property
     def stats(self) -> CaptureStats:
@@ -378,6 +395,8 @@ class FrameSource:
         self._cap = cap
         fps = cap.get(cv2.CAP_PROP_FPS)
         self._file_fps = fps if fps and fps > 0 else self.target_fps
+        frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+        self._file_times = load_frame_times(self.source, frames, self._file_fps)
         self._file_pos = 0
         self._next_file_time = 0.0
         self._finished = False
@@ -395,16 +414,19 @@ class FrameSource:
                 self._finished = True
                 self._release()
                 return None
-            ts = self._file_pos / self._file_fps
+            index, position = self._file_pos, self._file_pos / self._file_fps
             self._file_pos += 1
             with self._lock:
                 self._frames_read += 1
             # Small epsilon avoids skipping frames due to float rounding.
-            if ts + 1e-6 >= self._next_file_time:
+            if position + 1e-6 >= self._next_file_time:
                 self._next_file_time += period
-                if self._next_file_time <= ts:
-                    self._next_file_time = ts + period
-                return self._emit_file(image, ts)
+                if self._next_file_time <= position:
+                    self._next_file_time = position + period
+                times = self._file_times
+                if times is not None and index < len(times.times):
+                    return self._emit_file(image, times.times[index])
+                return self._emit_file(image, position)
         return None
 
     def _emit_file(self, image: np.ndarray, ts: float) -> Frame:

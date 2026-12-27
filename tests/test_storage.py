@@ -14,6 +14,7 @@ import pytest
 
 from smoking_counter import __version__
 from smoking_counter.config import Config
+from smoking_counter.frame_times import load_frame_times
 from smoking_counter.storage import (
     SCHEMA_VERSION,
     EventStore,
@@ -186,12 +187,15 @@ def test_recorder_writes_video_when_opted_in(tmp_path: Path) -> None:
     )
     assert not (tmp_path / "rec").exists()  # nothing written before the first frame
     for i in range(10):
-        rec.write(np.full((48, 64, 3), i * 20, dtype=np.uint8))
+        rec.write(np.full((48, 64, 3), i * 20, dtype=np.uint8), 100.0 + i * 0.1, T0 + i * 0.1)
     rec.close()
     assert rec.path.name.startswith("session_7_") and rec.path.exists()
     cap = cv2.VideoCapture(str(rec.path))
     assert int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) == 10
     cap.release()
+    times = load_frame_times(rec.path, 10, 15.0)
+    assert times is not None
+    assert times.times == pytest.approx([i * 0.1 for i in range(10)])
 
 
 def test_recent_open_session_is_not_closed(tmp_path: Path) -> None:

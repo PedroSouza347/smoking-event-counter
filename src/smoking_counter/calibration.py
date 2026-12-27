@@ -61,6 +61,7 @@ from smoking_counter.evaluation import (
     load_splits,
     match_session,
 )
+from smoking_counter.frame_times import FrameTimes, times_path
 from smoking_counter.storage import config_hash
 
 logger = logging.getLogger(__name__)
@@ -142,10 +143,12 @@ class Track:
     session_id: str
     duration_s: float
     timestamps: list[float] = field(default_factory=list)
-    """Video time of every frame on which landmark detection ran."""
+    """Time of every frame on which landmark detection ran."""
     distances: list[float | None] = field(default_factory=list)
     flames: dict[str, tuple[list[bool], list[float]]] = field(default_factory=dict)
     """Flame setting (JSON) -> per-frame (present, confidence)."""
+    frame_times: FrameTimes | None = None
+    """Real frame times of the recording; None when timestamps are video positions."""
 
 
 def extract_track(
@@ -185,8 +188,8 @@ def extract_track(
                 present, confidence = track.flames[key]
                 present.append(flame.present)
                 confidence.append(flame.confidence)
-        frames_read = src.stats.frames_read
-        track.duration_s = frames_read / src.file_fps if src.file_fps > 0 else 0.0
+        track.duration_s = src.file_duration_s
+        track.frame_times = src.file_times
     finally:
         src.stop()
         detector.close()
@@ -205,6 +208,9 @@ def _cache_key(path: Path, base: Config, flame_settings: Sequence[Mapping[str, A
         "base": config_hash(stage1),
         "flame": sorted(_key(s) for s in flame_settings),
     }
+    times = times_path(path)
+    if times.is_file():  # keys of recordings without frame times stay the same
+        data["times"] = hashlib.sha256(times.read_bytes()).hexdigest()
     return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()[:16]
 
 
@@ -258,7 +264,9 @@ def replay(track: Track, flame_key: str, events: Config) -> list[Prediction]:
     for t, d, p, c in zip(track.timestamps, track.distances, present, confidence, strict=True):
         event = fsm.update(FrameSignals(t, d, p, c))
         if event is not None:
-            predictions.append(Prediction(track.session_id, event.timestamp, event.confidence))
+            times = track.frame_times
+            video_t = event.timestamp if times is None else times.video_position(event.timestamp)
+            predictions.append(Prediction(track.session_id, video_t, event.confidence))
     return predictions
 
 
