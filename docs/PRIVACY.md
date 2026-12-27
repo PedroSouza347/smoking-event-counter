@@ -29,7 +29,7 @@ Other local files the user may create:
 | `reports/events_by_*.png`, `--export` CSV files | `smoking-counter analyze` | Counts per day or hour and observed hours |
 | `reports/evaluation/` | `smoking-counter evaluate` | Metrics per session, and `*_predictions.csv` with the video times of predicted events |
 | `reports/calibration/` | `scripts/calibrate.py` | Metrics per trial, the chosen values, and a cache of per-frame numbers (time, hand-to-mouth distance, flame yes/no and confidence; no pixels or coordinates) |
-| `recordings/` | opt-in recording (section 3) and the user | Videos, `labels.csv`, `splits.csv` and the test-split marker |
+| `recordings/` | opt-in recording (section 3) and the user | Videos, the capture time of each frame (`*.times.csv`), `labels.csv`, `splits.csv` and the test-split marker |
 | `models/` | `smoking-counter models download` | MediaPipe model files (no personal data) |
 
 ## 3. Opt-in Frame Recording
@@ -43,7 +43,7 @@ privacy:
 ```
 
 - The configuration is rejected if `record_frames` is true while `privacy_mode` is true, and the recorder refuses to start unless both are set this way.
-- While recording, `smoking-counter run` logs a warning with the file path and writes one MP4 file per session to `storage.recordings_dir` (default `recordings/`).
+- While recording, `smoking-counter run` logs a warning with the file path and writes one MP4 file per session, and a CSV file with the capture time of each frame, to `storage.recordings_dir` (default `recordings/`).
 - Remove these lines from `configs/local.yaml` as soon as the recording sessions are done, so normal runs store no frames again.
 
 ## 4. Repository Rules

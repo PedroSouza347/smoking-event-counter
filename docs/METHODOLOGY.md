@@ -123,7 +123,7 @@ privacy:
   record_frames: true
 ```
 
-Then record with the normal command, for example `smoking-counter run`. Each run writes one video, `recordings/session_<id>_<YYYYmmdd-HHMMSS>.mp4`, at the capture resolution and frame rate (640x480, 15 FPS). Its file name without `.mp4` is the **session id** used in the label file. Check the file size after the first session to plan disk space; several hundred megabytes per hour are to be expected.
+Then record with the normal command, for example `smoking-counter run`. Each run writes one video, `recordings/session_<id>_<YYYYmmdd-HHMMSS>.mp4`, at the capture resolution and frame rate (640x480, 15 FPS). Its file name without `.mp4` is the **session id** used in the label file. Next to it, `<session id>.times.csv` holds the real capture time of every frame, because the phone can deliver fewer than 15 frames per second and the video then plays faster than real time. Keep the two files together. Check the file size after the first session to plan disk space; several hundred megabytes per hour are to be expected.
 
 | Requirement | Minimum |
 | --- | --- |
@@ -174,6 +174,8 @@ The split file assigns each session to a split (section 6.4) and records its lig
 | `lighting` | Optional column: `daylight`, `lamp`, `dim` or `backlight`, the main condition of the session. Empty when it was not noted. |
 
 The label and split files are validated by `smoking_counter.evaluation.load_labels` and `load_splits`, which report the file and line of any error.
+
+**Video position and real time.** Labels and predictions are video positions, as a player shows them. When a recording has a frame times file, the pipeline runs on the real capture times, so its time windows, the cooldown and the observed hours are those of the live run. The match window below is applied to video positions. Recordings made before this file existed use the frame rate instead: where frames were missing, their observed time is too short and their FP per hour too high.
 
 ### 6.3 Matching rule
 

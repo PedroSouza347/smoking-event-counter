@@ -603,7 +603,9 @@ def cmd_run(args: argparse.Namespace, config: Config) -> int:
                 # Frames are processed in memory and never written to disk,
                 # unless frame recording was explicitly enabled (see _open_storage).
                 if recorder is not None:
-                    recorder.write(frame.image)
+                    # A file has no clock time.
+                    wall_time = frame.wall_time if src.is_live else None
+                    recorder.write(frame.image, frame.timestamp, wall_time)
                 t0 = time.perf_counter()
                 out = pipeline.process(frame.image, frame.timestamp)
                 result, landmarks, feature = out.gate, out.landmarks, out.feature

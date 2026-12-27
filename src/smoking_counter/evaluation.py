@@ -670,8 +670,14 @@ def dataset_markdown(summaries: Sequence[SplitSummary]) -> str:
 
 
 def video_duration(path: str | Path) -> float | None:
-    """Duration of a video in seconds from its frame count and rate, if readable."""
+    """Duration of a video in seconds, if readable.
+
+    Uses the recorded frame times when there are any, otherwise the frame
+    count and rate.
+    """
     import cv2
+
+    from smoking_counter.frame_times import load_frame_times
 
     cap = cv2.VideoCapture(str(path))
     try:
@@ -679,7 +685,10 @@ def video_duration(path: str | Path) -> float | None:
         fps = cap.get(cv2.CAP_PROP_FPS)
     finally:
         cap.release()
-    return frames / fps if frames > 0 and fps > 0 else None
+    if frames <= 0 or fps <= 0:
+        return None
+    times = load_frame_times(path, int(frames), fps)
+    return times.duration_s if times is not None else frames / fps
 
 
 # ------------------------------------------------------------ offline running
@@ -706,7 +715,7 @@ class RecordingResult:
     session_id: str
     predictions: tuple[Prediction, ...]
     duration_s: float
-    """Duration of the video, from its frame count and frame rate."""
+    """Observed time: from the recorded frame times, or the frame count and rate."""
     frames: int
     """Frames processed by the pipeline (after subsampling to ``capture.target_fps``)."""
 
@@ -720,8 +729,9 @@ def run_recording(
     """Run the full pipeline on a recording, as fast as possible.
 
     Frames are read with the file mode of :class:`~smoking_counter.capture.FrameSource`
-    (subsampled to ``capture.target_fps``) and timestamped by their position in
-    the video, so predictions are video times like the labels. A new detector is
+    (subsampled to ``capture.target_fps``). The pipeline sees their real capture
+    times when the recording has them, as in the live run. Predictions are
+    converted to positions in the video, like the labels. A new detector is
     created for each recording because MediaPipe needs increasing timestamps.
     """
     from smoking_counter.capture import FrameSource
@@ -740,9 +750,11 @@ def run_recording(
             out = pipeline.process(frame.image, frame.timestamp)
             if out.event is not None:
                 event = out.event
-                predictions.append(Prediction(session_id, event.timestamp, event.confidence))
+                times = src.file_times
+                t = event.timestamp if times is None else times.video_position(event.timestamp)
+                predictions.append(Prediction(session_id, t, event.confidence))
         stats = src.stats
-        duration = stats.frames_read / src.file_fps if src.file_fps > 0 else 0.0
+        duration = src.file_duration_s
     finally:
         src.stop()
         if detector is not None:

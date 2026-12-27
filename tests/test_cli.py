@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 
 from smoking_counter.cli import EXIT_OK, EXIT_USAGE, main
+from smoking_counter.frame_times import times_path
 from smoking_counter.models import missing_models
 
 DEFAULT_YAML = Path(__file__).resolve().parents[1] / "configs" / "default.yaml"
@@ -213,8 +214,10 @@ def test_run_records_frames_only_when_opted_in(tmp_path: Path) -> None:
     )
     code = main(["run", "--config", str(cfg), "--no-landmarks", "--source", str(video)])
     assert code == EXIT_OK
-    (recording,) = (tmp_path / "rec").iterdir()
-    assert recording.suffix == ".mp4" and recording.name.startswith("session_1_")
+    (recording,) = (tmp_path / "rec").glob("*.mp4")
+    assert recording.name.startswith("session_1_")
+    assert set((tmp_path / "rec").iterdir()) == {recording, times_path(recording)}
+    assert len(times_path(recording).read_text(encoding="utf-8").splitlines()) == 1 + 15
     cap = cv2.VideoCapture(str(recording))
     assert int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) == 15
     cap.release()
