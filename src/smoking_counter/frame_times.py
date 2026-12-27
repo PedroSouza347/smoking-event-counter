@@ -87,8 +87,10 @@ def _read(path: Path) -> list[float]:
 
 
 def _valid(times: Sequence[float]) -> bool:
+    # Equal times are normal: the monotonic clock of Python 3.12 on Windows
+    # advances in steps of about 16 ms, and two frames can arrive in one step.
     return all(math.isfinite(t) for t in times) and all(
-        a < b for a, b in zip(times, times[1:], strict=False)
+        a <= b for a, b in zip(times, times[1:], strict=False)
     )
 
 
@@ -96,7 +98,7 @@ def load_frame_times(video: str | Path, frames: int, fps: float) -> FrameTimes |
     """Frame times of ``video``, or None when there are none.
 
     A file that does not fit the video (different number of frames, times that
-    do not increase, unreadable) is reported and ignored, because wrong times
+    go backwards, unreadable) is reported and ignored, because wrong times
     are worse than the frame rate.
     """
     path = times_path(video)
@@ -113,6 +115,6 @@ def load_frame_times(video: str | Path, frames: int, fps: float) -> FrameTimes |
         )
         return None
     if not _valid(times):
-        logger.warning("%s: times do not increase; using the frame rate", path.name)
+        logger.warning("%s: times go backwards; using the frame rate", path.name)
         return None
     return FrameTimes(tuple(times), fps)

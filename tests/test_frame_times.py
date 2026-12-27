@@ -105,7 +105,7 @@ def test_cached_track_depends_on_the_times_file(
     "content",
     [
         "time_s,local_time\n0.0,x\n0.1,x\n",  # fewer rows than frames
-        "time_s,local_time\n0.0,x\n0.2,x\n0.1,x\n",  # not increasing
+        "time_s,local_time\n0.0,x\n0.2,x\n0.1,x\n",  # backwards
         "time_s,local_time\n0.0,x\nnan,x\n0.2,x\n",
         "time_s,local_time\n0.0,x\noops,x\n0.2,x\n",
         "wrong,header\n1,2\n1,2\n1,2\n",
@@ -119,6 +119,15 @@ def test_unusable_times_are_reported_and_ignored(
     times_path(video).write_text(content, encoding="utf-8")
     assert load_frame_times(video, frames=3, fps=15.0) is None
     assert "using the frame rate" in caplog.text
+
+
+def test_two_frames_in_the_same_clock_step_are_accepted(tmp_path: Path) -> None:
+    video = tmp_path / "s1.mp4"
+    _write_times(video, [0.0, 0.1, 0.1, 0.2])
+    times = load_frame_times(video, frames=4, fps=15.0)
+    assert times is not None
+    assert times.times == pytest.approx([0.0, 0.1, 0.1, 0.2])
+    assert times.video_position(times.times[1]) == pytest.approx(2 / 15)
 
 
 def test_no_times_file_is_not_a_warning(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
